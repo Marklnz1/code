@@ -43,13 +43,14 @@
       // 1. GLOBAL CONSTANTS & MATH / NOISE UTILITIES
       // =========================================================================
       const FOG_HEX = 0x192026;
+      const Z_SHIFT = 24;
       const NX = 290;
       const NY = 240;
-      const NZ = 100;
+      const NZ = 100 + Z_SHIFT;
       const FLOOR_H = 60;
       const ORIGIN_X = 145;
       const ORIGIN_Y = 120;
-      const ORIGIN_Z = 14;
+      const ORIGIN_Z = 14 + Z_SHIFT;
 
       const voxelType = new Uint8Array(NX * NY * NZ);
       const voxelColor = new Uint32Array(NX * NY * NZ);
@@ -183,7 +184,7 @@
         return [v + 6, v + 3, v + 2];
       }
 
-      // Dark wood/rusted metal window frame
+      // Dark wood/rusted metal window & door frame
       function frameColor(x, y, z) {
         const n = hash3(x, y, z);
         const v = 42 + n * 22;
@@ -191,15 +192,54 @@
       }
 
       // =========================================================================
-      // 3. BUILD BRUTALIST FACADE, DOUBLE-WIDTH U-STAIRCASE & TALL IRON CAGE
+      // 3. BUILD BRUTALIST FACADE, INTERIOR HALLWAYS, STAIRCASE & IRON CAGE
       // =========================================================================
       function buildArchitecture() {
-        const WALL_Z_BACK = 12;
-        const WALL_Z_FRONT = 14; // Outer facade surface is at wz = 15 - 14 = +1.0
+        const WALL_Z_BACK = 12 + Z_SHIFT;
+        const WALL_Z_FRONT = 14 + Z_SHIFT; // Outer facade surface stays at wz = +1.0
 
         // Floor slab top voxel Y levels (each floor is 60 voxels tall)
         // Floor 1: gy=0..59, Floor 2: gy=60..119, Floor 3: gy=120..179, Floor 4: gy=180..239
         const floorBases = [0, 60, 120, 180];
+
+        // Interior weathered plaster & institutional dado palettes for long hallways
+        function interiorWallColor(x, y, z, localY, depthFade) {
+          const macro = fbm2(x * 0.08 + z * 0.07, y * 0.08);
+          const fine = hash3(x, y, z);
+          const stain = noise2(x * 0.25 + z * 0.2, y * 0.03);
+          const grime = stain > 0.62 ? (stain - 0.62) * 0.85 : 0;
+          const fade = clamp(depthFade || 1.0, 0.32, 1.15);
+          if (localY <= 12) {
+            // Peeling institutional Soviet olive/teal lower dado
+            const v = (58 + (macro - 0.5) * 24 + (fine - 0.5) * 14) * (1 - grime * 0.5) * fade;
+            return [v * 0.78, v * 0.96, v * 0.88];
+          }
+          // Damp stained upper plaster
+          const v = (94 + (macro - 0.5) * 32 + (fine - 0.5) * 16) * (1 - grime * 0.55) * fade;
+          return [v * 0.98, v * 0.97, v * 0.92];
+        }
+
+        function interiorTileColor(x, y, z, depthFade) {
+          const tileAlt = ((Math.floor(x / 3) + Math.floor(z / 3)) & 1) === 0;
+          const fine = hash3(x, y, z);
+          const fade = clamp(depthFade || 1.0, 0.35, 1.1);
+          const base = (tileAlt ? 54 : 42) + (fine - 0.5) * 12;
+          return [base * 0.98 * fade, base * 0.96 * fade, base * 0.92 * fade];
+        }
+
+        function closedDoorColor(x, y, z, variant, panelShade) {
+          const fine = hash3(x * 3 + 7, y * 5 + 11, z * 7 + 13);
+          const grain = noise2(x * 0.45 + variant * 7.1, y * 0.10);
+          const palettes = [
+            [82, 58, 44],
+            [56, 72, 66],
+            [88, 70, 48],
+            [66, 60, 56]
+          ];
+          const p = palettes[variant % palettes.length];
+          const mod = (0.86 + grain * 0.24 + (fine - 0.5) * 0.14) * (panelShade || 1.0);
+          return [p[0] * mod, p[1] * mod, p[2] * mod];
+        }
 
         // 1) Main Extended Facade Wall (concrete + peeling brick patches + slab seams)
         for (let y = 0; y < NY; y++) {
@@ -238,14 +278,145 @@
           }
         }
 
-        // 3) Window Bays across the extended facade (10 columns: 5 left, 5 right)
-        const windowLeftCenters = [33, 71, 102];
-        const windowOuterLeft = [1, 20]; // extra far-side bays fading into mist
-        const windowRightCenters = [188, 218, 256];
-        const windowOuterRight = [270, 288];
+        // 3) Continuous Long Interior Hallways on Every Floor (with Closed Room Doors)
+        //    Windows & staircase entrances all open directly into each floor's long corridor.
         const windowXs = [5, 33, 62, 81, 101, 188, 208, 227, 256, 284];
         const WIN_W = 14;
         const WIN_H = 25;
+        const HALL_BACK_Z = 14;           // Back corridor wall with closed room doors (wz = -24)
+        const WIN_GLASS_Z = WALL_Z_FRONT - 1;
+        const DOOR_CENTERS = [10, 34, 59, 82, 103, 130, 158, 186, 209, 231, 256, 280];
+        const BEAM_XS = [22, 47, 71, 93, 116, 144, 172, 197, 220, 244, 268];
+
+        function buildFloorHallway(baseY, floorIdx) {
+          const floorY = baseY;
+          const ceilY = Math.min(NY - 2, baseY + 44);
+          if (ceilY <= floorY + 20) return;
+
+          // Carve continuous long corridor from x = 2 .. NX - 3, z = HALL_BACK_Z + 1 .. WALL_Z_BACK - 1
+          for (let y = floorY; y <= ceilY; y++) {
+            const localY = y - floorY;
+            for (let x = 1; x <= NX - 2; x++) {
+              const isEndWall = (x === 1 || x === NX - 2);
+
+              // Solid backing behind recessed doors (z = HALL_BACK_Z - 2)
+              setVoxel(x, y, HALL_BACK_Z - 2, 16, 17, 19, 1);
+
+              // Main back corridor wall at z = HALL_BACK_Z (facing windows & entrances)
+              if (localY === 1) {
+                // Dark baseboard skirting along the bottom of the corridor wall
+                const bv = 28 + hash3(x, y, HALL_BACK_Z) * 10;
+                setVoxel(x, y, HALL_BACK_Z, bv, bv, bv + 2, 1);
+              } else {
+                const wc = interiorWallColor(x, y, HALL_BACK_Z, localY, 1.04);
+                setVoxel(x, y, HALL_BACK_Z, wc[0], wc[1], wc[2], 1);
+              }
+
+              for (let z = HALL_BACK_Z + 1; z <= WALL_Z_BACK - 1; z++) {
+                const depthT = (z - HALL_BACK_Z) / Math.max(WALL_Z_BACK - HALL_BACK_Z, 1);
+                if (y === floorY) {
+                  const tc = interiorTileColor(x, y, z, lerp(0.90, 1.08, depthT));
+                  setVoxel(x, y, z, tc[0], tc[1], tc[2], 1);
+                } else if (y === ceilY) {
+                  const cv = 36 + hash3(x, y, z) * 10;
+                  setVoxel(x, y, z, cv, cv, cv + 2, 1);
+                } else if (isEndWall) {
+                  const ew = interiorWallColor(x, y, z, localY, 0.72);
+                  setVoxel(x, y, z, ew[0], ew[1], ew[2], 1);
+                } else {
+                  clearVoxel(x, y, z);
+                }
+              }
+            }
+          }
+
+          // Structural concrete corridor cross-beams & back-wall pilasters for long-hallway rhythm
+          for (let b = 0; b < BEAM_XS.length; b++) {
+            const bx = BEAM_XS[b];
+            for (let dx = 0; dx <= 1; dx++) {
+              const x = bx + dx;
+              // Overhead ceiling beam spanning across corridor depth
+              for (let z = HALL_BACK_Z + 1; z <= WALL_Z_BACK - 1; z++) {
+                for (let y = ceilY - 2; y <= ceilY - 1; y++) {
+                  const bc = concreteColor(x, y, z, 20);
+                  setVoxel(x, y, z, bc[0], bc[1], bc[2], 1);
+                }
+              }
+              // Vertical structural column pilaster along the back wall between closed doors
+              for (let y = floorY + 1; y <= ceilY - 3; y++) {
+                const pc = concreteColor(x, y, HALL_BACK_Z + 1, 14);
+                setVoxel(x, y, HALL_BACK_Z + 1, pc[0], pc[1], pc[2], 1);
+              }
+            }
+          }
+
+          // Recessed fluorescent ceiling light housings running along the center of the long corridor
+          for (let d = 0; d < DOOR_CENTERS.length; d++) {
+            const lx = DOOR_CENTERS[d];
+            for (let dx = -2; dx <= 2; dx++) {
+              for (let z = 24; z <= 25; z++) {
+                setVoxel(lx + dx, ceilY - 1, z, 168, 174, 162, 1);
+              }
+            }
+          }
+
+          // Row of closed apartment/room doors recessed along the back wall of the long hallway
+          const DOOR_HALF_W = 5;
+          const DOOR_H = 27;
+          for (let d = 0; d < DOOR_CENTERS.length; d++) {
+            const cx = DOOR_CENTERS[d];
+            const dx0 = cx - DOOR_HALF_W;
+            const dx1 = cx + DOOR_HALF_W;
+            const dy0 = floorY + 1;
+            const dy1 = Math.min(ceilY - 4, floorY + DOOR_H);
+            const variant = (d * 3 + floorIdx * 2) & 3;
+            const handleSide = (d & 1) === 0 ? 1 : -1;
+
+            // Threshold strip under closed door
+            for (let x = dx0 - 1; x <= dx1 + 1; x++) {
+              const th = frameColor(x, floorY, HALL_BACK_Z);
+              setVoxel(x, floorY, HALL_BACK_Z, th[0] * 0.78, th[1] * 0.78, th[2] * 0.78, 1);
+            }
+
+            // Outer doorframe (jambs & lintel) flush on back corridor wall
+            for (let y = dy0; y <= dy1 + 1; y++) {
+              for (let x = dx0 - 1; x <= dx1 + 1; x++) {
+                const isFrame = (x === dx0 - 1 || x === dx1 + 1 || y === dy1 + 1);
+                if (isFrame) {
+                  const fc = frameColor(x, y, HALL_BACK_Z);
+                  setVoxel(x, y, HALL_BACK_Z, fc[0], fc[1], fc[2], 1);
+                  setVoxel(x, y, HALL_BACK_Z - 1, fc[0] * 0.85, fc[1] * 0.85, fc[2] * 0.85, 1);
+                } else {
+                  // Carve 1-voxel doorway reveal so closed door leaf sits recessed with crisp AO
+                  clearVoxel(x, y, HALL_BACK_Z);
+
+                  const ly = y - dy0;
+                  const rx = Math.abs(x - cx);
+                  const inUpperPanel = (rx <= 3 && ly >= 15 && ly <= 23);
+                  const inLowerPanel = (rx <= 3 && ly >= 3 && ly <= 11);
+                  const onPanelBorder =
+                    ((rx === 3 && ((ly >= 15 && ly <= 23) || (ly >= 3 && ly <= 11))) ||
+                     (rx <= 3 && (ly === 15 || ly === 23 || ly === 3 || ly === 11)));
+                  const panelShade = onPanelBorder ? 0.72 : ((inUpperPanel || inLowerPanel) ? 1.10 : 0.96);
+
+                  const dc = closedDoorColor(x, y, HALL_BACK_Z - 1, variant, panelShade);
+                  setVoxel(x, y, HALL_BACK_Z - 1, dc[0], dc[1], dc[2], 1);
+                }
+              }
+            }
+
+            // Metallic doorknob protruding slightly from the closed door leaf
+            const knobX = cx + handleSide * 4;
+            const knobY = dy0 + 12;
+            setVoxel(knobX, knobY, HALL_BACK_Z, 162, 138, 86, 1);
+
+            // Small weathered enamel room-number plate near top center of closed door
+            const plateY = dy0 + 21;
+            for (let px = -1; px <= 1; px++) {
+              setVoxel(cx + px, plateY, HALL_BACK_Z - 1, 152, 156, 148, 1);
+            }
+          }
+        }
 
         function carveWindow(cx, baseY, seed) {
           const x0 = cx - Math.floor(WIN_W / 2);
@@ -254,23 +425,7 @@
           const y1 = y0 + WIN_H - 1;
           if (x0 < 2 || x1 >= NX - 2 || y1 >= NY - 2) return;
 
-          // Dark room interior box behind window (gz = 5..11)
-          for (let y = y0 - 1; y <= y1 + 1; y++) {
-            for (let x = x0 - 1; x <= x1 + 1; x++) {
-              // Back dark wall at gz = 5
-              const bg = 14 + hash3(x, y, 5) * 10;
-              setVoxel(x, y, 5, bg, bg + 1, bg + 3, 1);
-              // Side/top/bottom dark reveals around interior box
-              if (x === x0 - 1 || x === x1 + 1 || y === y0 - 1 || y === y1 + 1) {
-                for (let z = 6; z <= WALL_Z_BACK - 1; z++) {
-                  const rv = 22 + hash3(x, y, z) * 12;
-                  setVoxel(x, y, z, rv, rv, rv + 2, 1);
-                }
-              }
-            }
-          }
-
-          // Carve opening through main wall
+          // Carve opening directly through main exterior facade wall into the continuous long hallway
           for (let y = y0; y <= y1; y++) {
             for (let x = x0; x <= x1; x++) {
               for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
@@ -296,7 +451,7 @@
             }
           }
 
-          // Window outer frame & cross mullions at gz = 13
+          // Window outer frame, cross mullions & transparent broken glass at WIN_GLASS_Z
           const midX = Math.floor((x0 + x1) / 2);
           const midY = Math.floor((y0 + y1) / 2) + 1;
           for (let y = y0; y <= y1; y++) {
@@ -304,8 +459,8 @@
               const isBorder = (x === x0 || x === x1 || y === y0 || y === y1);
               const isMullion = (x === midX || y === midY);
               if (isBorder || isMullion) {
-                const fc = frameColor(x, y, 13);
-                setVoxel(x, y, 13, fc[0], fc[1], fc[2], 1);
+                const fc = frameColor(x, y, WIN_GLASS_Z);
+                setVoxel(x, y, WIN_GLASS_Z, fc[0], fc[1], fc[2], 1);
               } else {
                 // Broken jagged glass pane logic per quadrant
                 const qx = x < midX ? 0 : 1;
@@ -319,74 +474,57 @@
                 const edgeDist = Math.min(dxEdge, dyEdge);
 
                 let hasGlass = true;
-                if (brokenRoll < 0.48) {
+                if (brokenRoll < 0.44) {
                   // Jagged shattered hole in pane center
                   const jag = hash3(x * 3 + seed, y * 3 + qy, paneSeed) * 2.2;
                   if (edgeDist > 1.2 + jag) hasGlass = false;
-                } else if (brokenRoll < 0.62) {
+                } else if (brokenRoll < 0.56) {
                   // Mostly blown-out pane with tiny corner shards
                   if (dxEdge + dyEdge > 3.2) hasGlass = false;
                 }
 
                 if (hasGlass) {
-                  const gTone = 74 + hash3(x, y, 13) * 24;
-                  setVoxel(x, y, 13, gTone - 4, gTone + 4, gTone + 10, 2);
+                  const gTone = 112 + hash3(x, y, WIN_GLASS_Z) * 24;
+                  setVoxel(x, y, WIN_GLASS_Z, gTone - 6, gTone + 10, gTone + 22, 2);
                 }
               }
             }
           }
         }
 
-        // Populate windows on all 4 floors
+        // Populate continuous long hallways and transparent windows on all 4 floors
         for (let f = 0; f < floorBases.length; f++) {
           const fy = floorBases[f];
+          buildFloorHallway(fy, f);
           for (let i = 0; i < windowXs.length; i++) {
             // Skip window bays too close to the staircase outer pilasters if overlapping
             const wx = windowXs[i];
             if (wx > 106 && wx < 182) continue;
             carveWindow(wx, fy, f * 31 + i * 7 + 3);
           }
-          // Lower two floors also get dark central windows flanking/under the cantilevered stair
+          // Lower two floors also get central windows flanking/under the cantilevered stair
           if (f <= 1) {
             carveWindow(129, fy, f * 43 + 91);
             carveWindow(160, fy, f * 47 + 97);
           }
         }
 
-        // 4) Carve Tall Entrance Doorways for Floor 3 (Lower Flight) & Floor 4 (Upper Flight)
+        // 4) Carve Tall Staircase Entrance Portals Opening Directly into Each Floor's Long Hallway
         //    Height = 34 voxels, width = 26 voxels (exact match to each staircase flight!)
         function carveTallEntry(x0, x1, floorTopY, height) {
           const y0 = floorTopY + 1;
           const y1 = floorTopY + height;
-          const depthZ = 2; // Deep dark corridor with NO dividing wall inside
 
-          // Dark interior room walls, floor, ceiling (gz = depthZ..11)
-          for (let y = floorTopY; y <= y1 + 1; y++) {
-            for (let x = x0 - 1; x <= x1 + 1; x++) {
-              // Back corridor wall
-              const backV = 11 + hash3(x, y, depthZ) * 8;
-              setVoxel(x, y, depthZ, backV, backV + 1, backV + 2, 1);
-
-              // Floor slab, ceiling slab, side walls inside corridor
-              if (y === floorTopY || y === y1 + 1 || x === x0 - 1 || x === x1 + 1) {
-                for (let z = depthZ + 1; z <= WALL_Z_BACK - 1; z++) {
-                  const iv = (y === floorTopY ? 34 : 18) + hash3(x, y, z) * 10;
-                  setVoxel(x, y, z, iv, iv, iv + 2, 1);
-                }
-              }
-            }
-          }
-
-          // Clear interior & facade doorway opening completely
+          // Clear facade doorway opening completely into the continuous long corridor behind it
           for (let y = y0; y <= y1; y++) {
             for (let x = x0; x <= x1; x++) {
-              for (let z = depthZ + 1; z <= WALL_Z_FRONT; z++) {
+              for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
                 clearVoxel(x, y, z);
               }
             }
           }
 
-          // Floor threshold slab through main wall
+          // Floor threshold slab through main wall flush with the corridor floor
           for (let x = x0 - 1; x <= x1 + 1; x++) {
             for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
               const cc = concreteColor(x, floorTopY, z, 10);
@@ -394,7 +532,19 @@
             }
           }
 
-          // Reinforced concrete lintel above doorway (protruding 1 voxel)
+          // Concrete doorway frame trim along inner edge of portal
+          for (let y = y0; y <= y1 + 1; y++) {
+            const lc = concreteColor(x0 - 1, y, WALL_Z_BACK - 1, 16);
+            const rc = concreteColor(x1 + 1, y, WALL_Z_BACK - 1, 16);
+            setVoxel(x0 - 1, y, WALL_Z_BACK - 1, lc[0], lc[1], lc[2], 1);
+            setVoxel(x1 + 1, y, WALL_Z_BACK - 1, rc[0], rc[1], rc[2], 1);
+          }
+          for (let x = x0 - 1; x <= x1 + 1; x++) {
+            const tc = concreteColor(x, y1 + 1, WALL_Z_BACK - 1, 18);
+            setVoxel(x, y1 + 1, WALL_Z_BACK - 1, tc[0], tc[1], tc[2], 1);
+          }
+
+          // Reinforced concrete lintel above doorway (protruding 1 voxel outside)
           for (let x = x0 - 2; x <= x1 + 2; x++) {
             for (let dy = 1; dy <= 2; dy++) {
               const ly = y1 + dy;
@@ -412,26 +562,22 @@
         // Floor 4 entry (Upper Flight: gx = 146..171, gy = 181..214, lintel at gy = 215..216)
         carveTallEntry(146, 171, 180, 34);
 
-        // Dark central archway under the stairs on Floor 1 & 2 for depth
-        carveTallEntry(136, 153, 0, 34);
-        carveTallEntry(136, 153, 60, 34);
+        // Dark central archway portals under the stairs on Floor 1 & 2 opening into lower hallways
+        carveTallEntry(137, 152, 0, 34);
+        carveTallEntry(137, 152, 60, 34);
 
         // 5) Clean Double-Width U-Shaped Cantilevered Staircase
-        //    - Lower Flight: gx = 118..143 (width 26), 14 steps (dz=4, dy=2), gz = 15..70
-        //      Step 0 top gy=122 (wy=3), Step 12 top gy=146 (wy=27, wz=49..53), Step 13 top gy=148 (wy=29, wz=53..57)
-        //    - Spacious Mid-Landing: gx = 118..171 (width 54), gz = 71..94 (depth 24), top gy=150 (wy=31)
-        //    - Upper Flight: gx = 146..171 (width 26), 14 steps (dz=4, dy=2), gz = 70..15
-        //      Step 0 top gy=152 (wy=33), Step 13 top gy=178 (wy=59) -> straight into Floor 4 (gy=180, wy=61)
-
+        //    - Lower Flight: gx = 118..143 (width 26), 14 steps (dz=4, dy=2)
+        //    - Spacious Mid-Landing: gx = 118..171 (width 54), depth 24, top gy=150 (wy=31)
+        //    - Upper Flight: gx = 146..171 (width 26), 14 steps (dz=4, dy=2) -> straight into Floor 4
         const STEPS = 14;
         const TREAD = 4;
         const RISE = 2;
-        const FLIGHT_Z0 = 15; // wz = 1.0
-        const LANDING_Z0 = FLIGHT_Z0 + STEPS * TREAD; // 71 (wz = 57.0)
-        const LANDING_Z1 = LANDING_Z0 + 23;           // 94 (wz = 80..81)
-        const FRONT_WALL_Z0 = 95;                     // wz = 81..82
-        const FRONT_WALL_Z1 = 96;                     // wz = 82..83 (outer face wz = 83.0)
-        const LANDING_TOP_Y = 150;                    // wy = 31.0
+        const FLIGHT_Z0 = 15 + Z_SHIFT;                   // wz = 1.0
+        const LANDING_Z0 = FLIGHT_Z0 + STEPS * TREAD;     // wz = 57.0
+        const FRONT_WALL_Z0 = 95 + Z_SHIFT;               // wz = 81..82
+        const FRONT_WALL_Z1 = 96 + Z_SHIFT;               // wz = 82..83 (outer face wz = 83.0)
+        const LANDING_TOP_Y = 150;                        // wy = 31.0
         const SLAB_THICK = 6;
 
         // Lower Flight Steps (clean solid sloped underside + 14 sharp treads)
@@ -470,7 +616,7 @@
           }
         }
 
-        // Spacious Cantilevered Mid-Landing Slab (gx = 116..173, gz = 71..96)
+        // Spacious Cantilevered Mid-Landing Slab (gx = 116..173)
         for (let z = LANDING_Z0; z <= FRONT_WALL_Z1; z++) {
           for (let y = LANDING_TOP_Y - SLAB_THICK; y <= LANDING_TOP_Y; y++) {
             const isTop = (y === LANDING_TOP_Y);
@@ -520,7 +666,7 @@
           }
         }
 
-        // Front Cantilevered Parapet Wall (gz = 95..96, gx = 116..173, top gy = 163 -> wy = 44.0)
+        // Front Cantilevered Parapet Wall (gz = FRONT_WALL_Z0..FRONT_WALL_Z1, gx = 116..173, top gy = 163 -> wy = 44.0)
         for (let x = 116; x <= 173; x++) {
           const rustDrip = noise2(x * 0.25, 4.2) > 0.62;
           for (let y = LANDING_TOP_Y + 1; y <= 163; y++) {
@@ -536,8 +682,8 @@
           }
         }
 
-        // Clean Center Dividing Wall between Lower & Upper Flights (gx = 144..145, gz = 15..70)
-        // Leaves the mid-landing completely open (gz = 71..94) for U-turn passage
+        // Clean Center Dividing Wall between Lower & Upper Flights (gx = 144..145)
+        // Leaves the mid-landing completely open for U-turn passage
         for (let z = FLIGHT_Z0; z <= LANDING_Z0 - 1; z++) {
           const t = (z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0);
           const bottomY = Math.floor(lerp(116, LANDING_TOP_Y - SLAB_THICK, t));
@@ -551,11 +697,11 @@
         }
 
         // 6) Tall Square Rusted Iron Cage with Flat Grid Roof (up to gy = 215 -> wy = 96.0)
-        const CAGE_X0 = 116; // wx = -29
-        const CAGE_X1 = 173; // wx = +28..29
-        const CAGE_Z0 = 15;  // wz = 1
-        const CAGE_Z1 = 96;  // wz = 82..83
-        const CAGE_TOP_Y = 215; // wy = 95..96 (flush with Floor 4 entry lintel)
+        const CAGE_X0 = 116;            // wx = -29
+        const CAGE_X1 = 173;            // wx = +28..29
+        const CAGE_Z0 = 15 + Z_SHIFT;   // wz = 1
+        const CAGE_Z1 = 96 + Z_SHIFT;   // wz = 82..83
+        const CAGE_TOP_Y = 215;         // wy = 95..96 (flush with Floor 4 entry lintel)
         const BAR_STEP = 9;
 
         function setIron(x, y, z) {
@@ -839,7 +985,7 @@
                   solidV += 4;
                 }
               } else if (t === 2) {
-                // Only emit front/back faces of thin glass panes for clean rendering
+                // Only emit front/back faces of thin glass panes for clean transparent rendering
                 for (let f = 0; f < 2; f++) {
                   const face = faces[f];
                   const nx = x + face.dir[0];
@@ -886,10 +1032,10 @@
 
         const glassMat = new THREE.MeshStandardMaterial({
           vertexColors: true,
-          roughness: 0.28,
-          metalness: 0.15,
+          roughness: 0.14,
+          metalness: 0.28,
           transparent: true,
-          opacity: 0.44,
+          opacity: 0.20,
           depthWrite: false
         });
         applyInfiniteMistShader(glassMat, mistUniforms);
@@ -1055,22 +1201,17 @@
         const SKIN_MAT = { roughness: 0.66, metalness: 0.05 };
         const HAIR_MAT = { roughness: 0.34, metalness: 0.08 };
 
-        // Terrifying corpse-pale skin keeping the same pale base tone, enriched with
-        // cyanotic bruising, dark spider-veins, scraped dirt/soot smears & clammy pallor
+        // Terrifying corpse-pale skin with cyanotic bruising, dark veins & scraped grime
         function paleSkin(x, y, z, grime) {
           const n = hash3(x * 3 + 11, y * 5 + 7, z * 7 + 3);
           const blotch = fbm2(x * 0.42 + z * 0.28 + 13.1, y * 0.36 + 7.7);
           const veinNoise = Math.abs(fbm2(x * 0.65 + y * 0.22 + 3.4, y * 0.58 - z * 0.31 + 19.2) - 0.49);
           const vein = veinNoise < 0.048 ? (1.0 - veinNoise / 0.048) * 0.42 : 0;
 
-          // Smeared grime & dried soot (heavier on extremities/joints, like scraped skin)
           const scrapePatch = blotch < 0.38 ? (0.38 - blotch) * 1.45 : 0;
           const dirt = clamp((grime || 0) * 0.95 + scrapePatch + (n < 0.20 ? 0.24 : 0), 0, 0.78);
-
-          // Subtle livid bluish-violet mottling around hollow areas
           const bruise = blotch > 0.64 ? (blotch - 0.64) * 0.95 : 0;
 
-          // Preserve the same pale dead-white base color (~198-206)
           const base = 200 + (n - 0.5) * 26;
           const r = base * (1 - dirt * 0.64 - bruise * 0.28 - vein * 0.52);
           const g = (base + 3) * (1 - dirt * 0.63 - bruise * 0.24 - vein * 0.44);
@@ -1096,7 +1237,6 @@
           return [v, v + 1, v + 4];
         }
 
-        // --- Build Contorted Pelvis / Tattered Lower Shroud ---
         function createPelvisMesh() {
           const cells = [];
           for (let x = -3; x <= 3; x++) {
@@ -1111,7 +1251,6 @@
               }
             }
           }
-          // Ragged hanging shroud tatters on hips/back
           const rags = [
             [-3, -2, -2], [-3, -3, -2], [-2, -3, -3], [0, -3, -3],
             [2, -3, -2], [3, -2, -1], [3, -3, -1], [-1, 2, -2], [1, 2, -1]
@@ -1124,7 +1263,6 @@
           return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, SKIN_MAT);
         }
 
-        // --- Build Emaciated Arched Upper Torso & Ribcage ---
         function createChestMesh() {
           const cells = [];
           for (let x = -3; x <= 3; x++) {
@@ -1156,38 +1294,31 @@
           return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, SKIN_MAT);
         }
 
-        // --- Build Head Completely Shrouded by Thick Wet Black Hair Curtain ---
-        //     No weird exposed face/eyes: the entire front face is veiled by matted black hair
         function createHeadMesh() {
           const cells = [];
-          // Core skull volume & deep dark hair-shadow interior
           for (let x = -2; x <= 2; x++) {
             for (let y = -2; y <= 3; y++) {
               for (let z = -2; z <= 2; z++) {
                 const d = (x * x) / 6.4 + ((y - 0.25) * (y - 0.25)) / 8.4 + (z * z) / 6.4;
                 if (d > 1.05) continue;
-                // Only deep pitch-shadowed recess underneath, fully encased in wet black hair
                 const isDeepShadow = (z === 1 && Math.abs(x) <= 1 && y <= 0);
                 const c = isDeepShadow ? [9, 10, 13] : hairColor(x, y, z);
                 cells.push([x, y, z, c[0], c[1], c[2]]);
               }
             }
           }
-          // Full front hair veil cascading straight down over the entire face & past the chin
           for (let x = -2; x <= 2; x++) {
             const strandLen = (x === 0) ? -4 : (Math.abs(x) === 1 ? -3 : -2);
             for (let y = strandLen; y <= 2; y++) {
               if (Math.abs(x) === 2 && y === 2) continue;
               const c = hairColor(x, y, 2);
               cells.push([x, y, 2, c[0], c[1], c[2]]);
-              // Thick layered front bangs in front of eyes/nose
               if (y >= -2 && y <= 1 && Math.abs(x) <= 1) {
                 const c2 = hairColor(x, y, 3);
                 cells.push([x, y, 3, c2[0], c2[1], c2[2]]);
               }
             }
           }
-          // Side & crown volume locks wrapping seamlessly around the head
           const wrapLocks = [
             [-2, -2, 1], [-2, -1, 1], [-2, 0, 1], [-2, 1, 1], [-2, 2, 1],
             [ 2, -2, 1], [ 2, -1, 1], [ 2, 0, 1], [ 2, 1, 1], [ 2, 2, 1],
@@ -1204,7 +1335,6 @@
           return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, HAIR_MAT);
         }
 
-        // --- Build Articulated Hair Lock Segment (extends along local -Y) ---
         function createHairSegMesh(lenVoxels, widthVoxels, thickVoxels, isTip) {
           const cells = [];
           const xMin = -Math.floor(widthVoxels / 2);
@@ -1223,7 +1353,6 @@
           return buildVoxelPartMesh(cells, 0.5, 1.0, 0.5, CV, HAIR_MAT);
         }
 
-        // --- Build Gaunt Voxel Limb Bone Segment (extends along local +Y) ---
         function createLimbSegMesh(lenVoxels, thick, isLeg, isUpper) {
           const cells = [];
           for (let y = 0; y < lenVoxels; y++) {
@@ -1243,7 +1372,6 @@
           return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, CV, SKIN_MAT);
         }
 
-        // --- Build Gnarled Splayed Voxel Hand / Clawed Foot ---
         function createExtremityMesh(isHand) {
           const cells = [];
           for (let x = -1; x <= 1; x++) {
@@ -1263,9 +1391,6 @@
           return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, CV, SKIN_MAT);
         }
 
-        // =====================================================================
-        // Assemble Articulated Hierarchy
-        // =====================================================================
         const rootGroup = new THREE.Group();
         scene.add(rootGroup);
 
@@ -1293,7 +1418,6 @@
         const headMesh = createHeadMesh();
         headGroup.add(headMesh);
 
-        // Layered horror hair: eerie floating tendrils + full dark front bangs veiling her face
         const hairAnchors = [
           { x: 0.0,   y: 1.45, z: -0.95, w: 2, segs: 5, len: 3, mode: 'float', side:  0.00, lift: 0.78, back: 1.00, phase: 0.2 },
           { x: -0.85, y: 1.35, z: -0.85, w: 2, segs: 5, len: 3, mode: 'float', side: -0.55, lift: 0.68, back: 0.92, phase: 1.1 },
@@ -1340,7 +1464,6 @@
           });
         }
 
-        // Four Spider-Bent Contorted IK Limbs (2 arms + 2 high-kneed legs)
         const ARM_U_VOX = 11;
         const ARM_L_VOX = 11;
         const LEG_U_VOX = 13;
@@ -1406,9 +1529,6 @@
           });
         }
 
-        // =====================================================================
-        // Exterior Cage Surface Geometry & Corner-Folding Math
-        // =====================================================================
         const CAGE_X_MIN = -29.0;
         const CAGE_X_MAX = 29.0;
         const CAGE_Z_MIN = 10.0;
@@ -1434,7 +1554,6 @@
           return lerp(73.0, 44.0, t);
         }
 
-        // Folds any 3D point overflowing a 90° cage corner cleanly onto the adjacent exterior face
         function foldPointOntoCage(p, face, outPos, outNormal) {
           let newFace = face;
           let x = p.x, y = p.y, z = p.z;
@@ -1493,7 +1612,6 @@
               y = clamp(y, getRightMinY(z), CAGE_Y_MAX);
             }
           } else {
-            // TOP
             if (z > CAGE_Z_MAX) {
               newFace = 'FRONT';
               y = clamp(CAGE_Y_MAX - (z - CAGE_Z_MAX), 43.0, CAGE_Y_MAX);
@@ -1521,9 +1639,6 @@
           return newFace;
         }
 
-        // =====================================================================
-        // Patrol State Machine Across Front, Left Side, Right Side & Roof
-        // =====================================================================
         let currentFace = 'FRONT';
         const surfPos = new THREE.Vector3(-12, 74, CAGE_Z_MAX);
         const surfForward = new THREE.Vector3(0.65, 0.76, 0).normalize();
@@ -1604,7 +1719,6 @@
         let twitchPower = 0.0;
         let twitchDirX = 0, twitchDirY = 0, twitchDirZ = 0;
 
-        // Scratch objects to avoid per-frame allocations
         const tmpV1 = new THREE.Vector3();
         const tmpV2 = new THREE.Vector3();
         const tmpV3 = new THREE.Vector3();
@@ -1681,7 +1795,6 @@
           foldPointOntoCage(tmpV4, currentFace, outPos, outNormal);
         }
 
-        // Initialize planted foot positions cleanly on startup
         bodyWorldPos.copy(surfPos).addScaledVector(visualNormal, 3.2);
         prevBodyWorldPos.copy(bodyWorldPos);
         for (let i = 0; i < limbs.length; i++) {
@@ -1693,9 +1806,6 @@
           lb.stepTargetNormal.copy(lb.footNormal);
         }
 
-        // =====================================================================
-        // Per-Frame Update: Horror AI, Surface Wrapping, 2-Bone IK, Floating Hair
-        // =====================================================================
         function update(dt, tSec, cameraPos) {
           moodTimer -= dt;
           if (moodTimer <= 0) {
@@ -1886,7 +1996,6 @@
             lb.hand.quaternion.setFromRotationMatrix(tmpMat);
           }
 
-          // Ghostly Floating Horror Hair with Body & Cage Collision Avoidance
           rootGroup.updateMatrixWorld(true);
           headGroup.getWorldPosition(hHeadPos);
           hChestPos.copy(hLocalChest);
@@ -1997,8 +2106,6 @@
 
       // =========================================================================
       // 7C. VOXEL PERSON ALMOST FINISHED CLIMBING THE FIRST STAIRCASE
-      //     - Left boot on Step 12 (wy = 27.0, wz = 51.0)
-      //     - Right boot on Step 13 (wy = 29.0, wz = 55.0)
       // =========================================================================
       function createStairPerson(scene) {
         const PV = 0.55;
@@ -2407,14 +2514,41 @@
           scene.add(fillLight);
 
           // Flickering sickly tungsten hallway light spilling out of Floor 3 entry onto lower stairs & person
-          const entryLight3 = new THREE.PointLight(0xd9a864, 2.3, 108, 1.65);
-          entryLight3.position.set(-14.5, 22, 10);
+          const entryLight3 = new THREE.PointLight(0xd9a864, 2.25, 108, 1.65);
+          entryLight3.position.set(-14.5, 24, 3);
           scene.add(entryLight3);
+
+          // Corridor ceiling light inside Floor 3 long hallway illuminating closed doors & beams
+          const hallLight3 = new THREE.PointLight(0xcfa060, 1.75, 86, 1.50);
+          hallLight3.position.set(-14.5, 32, -13);
+          scene.add(hallLight3);
 
           // Faint sickly greenish fluorescent tube flickering inside Floor 4 upper entrance
           const entryLight4 = new THREE.PointLight(0x9ec7b0, 1.8, 102, 1.7);
-          entryLight4.position.set(14.0, 82, 12);
+          entryLight4.position.set(13.5, 84, 3);
           scene.add(entryLight4);
+
+          // Corridor ceiling light inside Floor 4 long hallway revealing closed doors & corridor depth
+          const hallLight4 = new THREE.PointLight(0x96c4ae, 1.65, 86, 1.50);
+          hallLight4.position.set(13.5, 92, -13);
+          scene.add(hallLight4);
+
+          // Dim continuous-hallway ceiling lights along left & right wings so closed room doors read through the glass
+          const winHallLights = [
+            { pos: [-72, 32, -13], col: 0xb6b092, int: 1.55, dist: 96 },
+            { pos: [ 62, 32, -13], col: 0xc9a878, int: 1.55, dist: 96 },
+            { pos: [-72, 92, -13], col: 0x94b2bc, int: 1.45, dist: 96 },
+            { pos: [ 62, 92, -13], col: 0x98baa8, int: 1.50, dist: 96 },
+            { pos: [-62, -28, -13], col: 0x8ca0a4, int: 1.10, dist: 86 },
+            { pos: [  0, -28, -13], col: 0x9ca49a, int: 1.05, dist: 80 },
+            { pos: [ 62, -28, -13], col: 0xae9c82, int: 1.10, dist: 86 }
+          ];
+          for (let i = 0; i < winHallLights.length; i++) {
+            const wl = winHallLights[i];
+            const pl = new THREE.PointLight(wl.col, wl.int, wl.dist, 1.45);
+            pl.position.set(wl.pos[0], wl.pos[1], wl.pos[2]);
+            scene.add(pl);
+          }
 
           // Subtle cold moonlight accent near the top front of the cage so the pale crawler pops ominously
           const cageRimLight = new THREE.PointLight(0x88aec8, 1.05, 130, 1.6);
@@ -2434,12 +2568,13 @@
           // =====================================================================
           function getDefaultDistance() {
             const aspect = window.innerWidth / window.innerHeight;
-            return aspect >= 1.2 ? 222 : Math.min(285, 222 * (1.26 / Math.max(aspect, 0.55)));
+            return aspect >= 1.2 ? 176 : Math.min(234, 176 * (1.26 / Math.max(aspect, 0.55)));
           }
 
-          const DEFAULT_TARGET = new THREE.Vector3(0, 42, 34);
-          const DEFAULT_YAW = 0.0;
-          const DEFAULT_PITCH = 0.19;
+          // Higher elevated front-right 3/4 view looking clearly downward over the cage, stairs & hallways
+          const DEFAULT_TARGET = new THREE.Vector3(-4, 34, 46);
+          const DEFAULT_YAW = 0.48;
+          const DEFAULT_PITCH = 0.58;
 
           const target = DEFAULT_TARGET.clone();
           const desiredTarget = DEFAULT_TARGET.clone();
@@ -2459,7 +2594,7 @@
           function clampTarget(v) {
             v.x = clamp(v.x, -76, 76);
             v.y = clamp(v.y, -28, 92);
-            v.z = clamp(v.z, -14, 155);
+            v.z = clamp(v.z, -28, 155);
           }
 
           function resetView() {
@@ -2671,12 +2806,14 @@
             const tSec = now * 0.001;
             mistUniforms.uMistTime.value = tSec;
 
-            // Eerie realistic horror flicker on the interior stairwell doorway lights
+            // Eerie realistic horror flicker on the interior stairwell doorway & hallway lights
             const f3 = Math.sin(tSec * 23.0) * Math.sin(tSec * 7.3) * Math.sin(tSec * 3.1);
             entryLight3.intensity = f3 > 0.72 ? 0.55 : (2.15 + Math.sin(tSec * 5.2) * 0.20);
+            hallLight3.intensity = f3 > 0.72 ? 0.95 : (1.72 + Math.sin(tSec * 5.2) * 0.14);
 
             const f4 = Math.sin(tSec * 31.0 + 1.4) * Math.cos(tSec * 11.7);
             entryLight4.intensity = f4 > 0.78 ? 0.35 : (1.72 + Math.cos(tSec * 4.1) * 0.16);
+            hallLight4.intensity = f4 > 0.78 ? 0.85 : (1.62 + Math.cos(tSec * 4.1) * 0.12);
 
             for (let i = 0; i < mistSprites.length; i++) {
               const sp = mistSprites[i];
