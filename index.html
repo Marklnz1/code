@@ -31,10 +31,74 @@
     canvas:active {
       cursor: grabbing;
     }
+
+    #cinematic-btn {
+      position: fixed;
+      right: 22px;
+      bottom: 22px;
+      z-index: 20;
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 20px;
+      border-radius: 9999px;
+      border: 1px solid rgba(164, 192, 214, 0.30);
+      background: linear-gradient(180deg, rgba(28, 37, 45, 0.90), rgba(16, 22, 27, 0.92));
+      color: #dce8f0;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-size: 14px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+      touch-action: manipulation;
+    }
+
+    #cinematic-btn:hover {
+      border-color: rgba(196, 220, 236, 0.56);
+      background: linear-gradient(180deg, rgba(36, 48, 58, 0.94), rgba(20, 27, 34, 0.96));
+      transform: translateY(-1px);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    #cinematic-btn:active {
+      transform: translateY(1px) scale(0.98);
+    }
+
+    #cinematic-btn.playing {
+      border-color: rgba(217, 168, 100, 0.62);
+      color: #f3dfbe;
+      box-shadow: 0 8px 26px rgba(0, 0, 0, 0.55), 0 0 16px rgba(217, 168, 100, 0.18);
+    }
+
+    #cinematic-btn svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      fill: currentColor;
+    }
+
+    @media (max-width: 640px) {
+      #cinematic-btn {
+        right: 14px;
+        bottom: 14px;
+        padding: 11px 17px;
+        font-size: 13px;
+      }
+    }
   </style>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 </head>
 <body>
+  <button id="cinematic-btn" type="button" aria-label="Reproducir cinemática">
+    <svg id="cinematic-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <polygon points="6,4 20,12 6,20"></polygon>
+    </svg>
+    <span id="cinematic-label">Reproducir</span>
+  </button>
   <script>
     (function () {
       'use strict';
@@ -43,7 +107,7 @@
       // 1. GLOBAL CONSTANTS & MATH / NOISE UTILITIES
       // =========================================================================
       const FOG_HEX = 0x192026;
-      const Z_SHIFT = 24;
+      const Z_SHIFT = 148; // Extended backward Z space for longer upper-floor perpendicular hallway & elevator shaft
       const NX = 290;
       const NY = 240;
       const NZ = 100 + Z_SHIFT;
@@ -283,7 +347,7 @@
         const windowXs = [5, 33, 62, 81, 101, 188, 208, 227, 256, 284];
         const WIN_W = 14;
         const WIN_H = 25;
-        const HALL_BACK_Z = 14;           // Back corridor wall with closed room doors (wz = -24)
+        const HALL_BACK_Z = ORIGIN_Z - 24; // Back corridor wall with closed room doors (wz = -24)
         const WIN_GLASS_Z = WALL_Z_FRONT - 1;
         const DOOR_CENTERS = [10, 34, 59, 82, 103, 130, 158, 186, 209, 231, 256, 280];
         const BEAM_XS = [22, 47, 71, 93, 116, 144, 172, 197, 220, 244, 268];
@@ -354,7 +418,7 @@
           for (let d = 0; d < DOOR_CENTERS.length; d++) {
             const lx = DOOR_CENTERS[d];
             for (let dx = -2; dx <= 2; dx++) {
-              for (let z = 24; z <= 25; z++) {
+              for (let z = HALL_BACK_Z + 10; z <= HALL_BACK_Z + 11; z++) {
                 setVoxel(lx + dx, ceilY - 1, z, 168, 174, 162, 1);
               }
             }
@@ -365,6 +429,9 @@
           const DOOR_H = 27;
           for (let d = 0; d < DOOR_CENTERS.length; d++) {
             const cx = DOOR_CENTERS[d];
+            // On the upper floor (Floor 4), after 4 doors to the left of the stairwell (130, 103, 82, 59),
+            // skip the remaining left doors (34, 10) so the wide perpendicular elevator corridor opens cleanly here.
+            if (floorIdx === 3 && (cx === 34 || cx === 10)) continue;
             const dx0 = cx - DOOR_HALF_W;
             const dx1 = cx + DOOR_HALF_W;
             const dy0 = floorY + 1;
@@ -508,6 +575,269 @@
             carveWindow(160, fy, f * 47 + 97);
           }
         }
+
+        // 3B) Upper Floor (Floor 4) Long Wide Perpendicular Corridor & Deep Elevator Shaft
+        //     Opens to the right (-Z) after passing 4 doors to the left (gx=130, 103, 82, 59)
+        function buildUpperElevatorWing() {
+          const floorY = 180;
+          const perpCeilY = 217; // Slightly lower ceiling (height 36) so the 45-wide hall reads clearly rectangular
+          const PERP_X0 = 7;     // Inner left wall boundary (wx = -138)
+          const PERP_X1 = 51;    // Inner right wall boundary (wx = -93, width = 45, center gx = 29 -> wx = -115.5)
+          const ELEV_WALL_Z = 40; // Far end wall with elevator portal (wz = -122, corridor length = 98 voxels)
+
+          const SHAFT_X0 = 4;    // Inner shaft left (wx = -141)
+          const SHAFT_X1 = 54;   // Inner shaft right (wx = -90, width = 51)
+          const SHAFT_Z0 = 10;   // Inner shaft back (wz = -152)
+          const SHAFT_Z1 = 38;   // Inner shaft front (wz = -124)
+
+          function shaftConcreteColor(x, y, z, extraDark) {
+            const c = concreteColor(x, y, z, 36 + (extraDark || 0));
+            const depthShade = clamp(smoothstep(18, 195, y), 0.16, 1.0);
+            return [c[0] * depthShade, c[1] * depthShade, c[2] * (depthShade * 1.04)];
+          }
+
+          // 1) Carve wide rectangular T-junction opening through Floor 4's back corridor wall, backing & pilasters
+          for (let y = floorY + 1; y <= perpCeilY - 3; y++) {
+            for (let x = PERP_X0; x <= PERP_X1; x++) {
+              for (let z = HALL_BACK_Z - 2; z <= HALL_BACK_Z + 1; z++) {
+                clearVoxel(x, y, z);
+              }
+            }
+          }
+          // Reinforced concrete entrance arch header & flanking jambs at T-junction
+          for (let x = PERP_X0 - 1; x <= PERP_X1 + 1; x++) {
+            for (let y = perpCeilY - 2; y <= perpCeilY - 1; y++) {
+              const lc = concreteColor(x, y, HALL_BACK_Z, 18);
+              setVoxel(x, y, HALL_BACK_Z, lc[0], lc[1], lc[2], 1);
+              setVoxel(x, y, HALL_BACK_Z - 1, lc[0], lc[1], lc[2], 1);
+            }
+          }
+          for (let y = floorY + 1; y <= perpCeilY - 1; y++) {
+            const jcL = concreteColor(PERP_X0 - 1, y, HALL_BACK_Z, 16);
+            const jcR = concreteColor(PERP_X1 + 1, y, HALL_BACK_Z, 16);
+            setVoxel(PERP_X0 - 1, y, HALL_BACK_Z, jcL[0], jcL[1], jcL[2], 1);
+            setVoxel(PERP_X1 + 1, y, HALL_BACK_Z, jcR[0], jcR[1], jcR[2], 1);
+          }
+
+          // 2) Build Long Wide Perpendicular Corridor Shell (gz = ELEV_WALL_Z + 1 .. HALL_BACK_Z)
+          for (let z = ELEV_WALL_Z + 1; z <= HALL_BACK_Z; z++) {
+            const depthT = (z - ELEV_WALL_Z) / Math.max(HALL_BACK_Z - ELEV_WALL_Z, 1);
+            for (let y = floorY - 1; y <= perpCeilY + 1; y++) {
+              const localY = y - floorY;
+              for (let x = PERP_X0 - 2; x <= PERP_X1 + 2; x++) {
+                const isSideWall = (x <= PERP_X0 - 1 || x >= PERP_X1 + 1);
+                const isFloorSlab = (y <= floorY);
+                const isCeilSlab = (y >= perpCeilY);
+
+                if (isFloorSlab) {
+                  if (y === floorY && !isSideWall) {
+                    const tc = interiorTileColor(x, y, z, lerp(0.82, 1.04, depthT));
+                    setVoxel(x, y, z, tc[0], tc[1], tc[2], 1);
+                  } else {
+                    const fc = concreteColor(x, y, z, 28);
+                    setVoxel(x, y, z, fc[0], fc[1], fc[2], 1);
+                  }
+                } else if (isCeilSlab) {
+                  const cv = 34 + hash3(x, y, z) * 10;
+                  setVoxel(x, y, z, cv, cv, cv + 2, 1);
+                } else if (isSideWall) {
+                  if (z < HALL_BACK_Z || x === PERP_X0 - 2 || x === PERP_X1 + 2) {
+                    if (localY === 1 && (x === PERP_X0 - 1 || x === PERP_X1 + 1)) {
+                      const bv = 26 + hash3(x, y, z) * 10;
+                      setVoxel(x, y, z, bv, bv, bv + 2, 1);
+                    } else {
+                      const wc = interiorWallColor(x, y, z, localY, lerp(0.80, 1.02, depthT));
+                      setVoxel(x, y, z, wc[0], wc[1], wc[2], 1);
+                    }
+                  }
+                } else {
+                  clearVoxel(x, y, z);
+                }
+              }
+            }
+          }
+
+          // Structural ceiling cross-beams & side pilasters rhythmically lining the long corridor
+          const perpBeamZs = [122, 106, 90, 74, 58, 44];
+          for (let b = 0; b < perpBeamZs.length; b++) {
+            const bz = perpBeamZs[b];
+            for (let dz = 0; dz <= 1; dz++) {
+              const z = bz + dz;
+              for (let x = PERP_X0; x <= PERP_X1; x++) {
+                for (let y = perpCeilY - 2; y <= perpCeilY - 1; y++) {
+                  const bc = concreteColor(x, y, z, 22);
+                  setVoxel(x, y, z, bc[0], bc[1], bc[2], 1);
+                }
+              }
+              for (let y = floorY + 1; y <= perpCeilY - 3; y++) {
+                const pl = concreteColor(PERP_X0, y, z, 16);
+                const pr = concreteColor(PERP_X1, y, z, 16);
+                setVoxel(PERP_X0, y, z, pl[0], pl[1], pl[2], 1);
+                setVoxel(PERP_X1, y, z, pr[0], pr[1], pr[2], 1);
+              }
+            }
+          }
+
+          // Wide recessed ceiling fluorescent light housings along the perpendicular corridor centerline
+          const perpLightZs = [114, 98, 82, 66, 51];
+          for (let l = 0; l < perpLightZs.length; l++) {
+            const lz = perpLightZs[l];
+            for (let x = 23; x <= 35; x++) {
+              for (let dz = -2; dz <= 2; dz++) {
+                setVoxel(x, perpCeilY - 1, lz + dz, 162, 174, 166, 1);
+              }
+            }
+          }
+
+          // Weathered electrical utility boxes mounted along the long corridor walls
+          for (let z = 109; z <= 114; z++) {
+            for (let y = floorY + 13; y <= floorY + 20; y++) {
+              const isEdge = (z === 109 || z === 114 || y === floorY + 13 || y === floorY + 20);
+              const uc = isEdge ? rustedIronColor(PERP_X0, y, z) : [58, 64, 62];
+              setVoxel(PERP_X0, y, z, uc[0], uc[1], uc[2], 1);
+            }
+          }
+          for (let z = 69; z <= 74; z++) {
+            for (let y = floorY + 13; y <= floorY + 20; y++) {
+              const isEdge = (z === 69 || z === 74 || y === floorY + 13 || y === floorY + 20);
+              const uc = isEdge ? rustedIronColor(PERP_X1, y, z) : [56, 62, 60];
+              setVoxel(PERP_X1, y, z, uc[0], uc[1], uc[2], 1);
+            }
+          }
+
+          // 3) Deep Wide Vertical Elevator Shaft (gy = 1 .. 238, gx = 4..54, gz = 10..40)
+          for (let y = 1; y <= NY - 2; y++) {
+            for (let z = SHAFT_Z0 - 2; z <= ELEV_WALL_Z; z++) {
+              for (let x = SHAFT_X0 - 2; x <= SHAFT_X1 + 2; x++) {
+                const inShaftInterior =
+                  (x >= SHAFT_X0 && x <= SHAFT_X1 && z >= SHAFT_Z0 && z <= SHAFT_Z1 && y >= 2 && y <= NY - 3);
+                if (inShaftInterior) {
+                  clearVoxel(x, y, z);
+                } else {
+                  const isAbyssBottom = (y <= 2);
+                  const isFrontLobbyFace = (z === ELEV_WALL_Z && y >= floorY + 1 && y <= perpCeilY - 1 && x >= PERP_X0 && x <= PERP_X1);
+                  if (isAbyssBottom) {
+                    setVoxel(x, y, z, 8, 11, 14, 1);
+                  } else if (isFrontLobbyFace) {
+                    const localY = y - floorY;
+                    if (localY === 1) {
+                      const bv = 26 + hash3(x, y, z) * 8;
+                      setVoxel(x, y, z, bv, bv, bv + 2, 1);
+                    } else {
+                      const wc = interiorWallColor(x, y, z, localY, 0.88);
+                      setVoxel(x, y, z, wc[0], wc[1], wc[2], 1);
+                    }
+                  } else {
+                    const sc = shaftConcreteColor(x, y, z, 0);
+                    setVoxel(x, y, z, sc[0], sc[1], sc[2], 1);
+                  }
+                }
+              }
+            }
+          }
+
+          // Periodic horizontal concrete floor-ring ledges inside the shaft for vertical depth scale
+          for (let ry = 30; ry <= 210; ry += 30) {
+            for (let x = SHAFT_X0; x <= SHAFT_X1; x++) {
+              const rc = shaftConcreteColor(x, ry, SHAFT_Z0, 8);
+              setVoxel(x, ry, SHAFT_Z0, rc[0], rc[1], rc[2], 1);
+              setVoxel(x, ry - 1, SHAFT_Z0, rc[0] * 0.85, rc[1] * 0.85, rc[2] * 0.85, 1);
+            }
+            for (let z = SHAFT_Z0; z <= SHAFT_Z1; z++) {
+              const rl = shaftConcreteColor(SHAFT_X0, ry, z, 8);
+              const rr = shaftConcreteColor(SHAFT_X1, ry, z, 8);
+              setVoxel(SHAFT_X0, ry, z, rl[0], rl[1], rl[2], 1);
+              setVoxel(SHAFT_X1, ry, z, rr[0], rr[1], rr[2], 1);
+            }
+          }
+
+          // Vertical steel T-guide rails running top-to-bottom on left & right shaft walls
+          for (let y = 4; y <= NY - 3; y++) {
+            const depthShade = clamp(smoothstep(18, 195, y), 0.18, 1.0);
+            for (let z = 24; z <= 25; z++) {
+              const icL = rustedIronColor(SHAFT_X0, y, z);
+              const icR = rustedIronColor(SHAFT_X1, y, z);
+              setVoxel(SHAFT_X0, y, z, icL[0] * depthShade, icL[1] * depthShade, icL[2] * depthShade, 1);
+              setVoxel(SHAFT_X1, y, z, icR[0] * depthShade, icR[1] * depthShade, icR[2] * depthShade, 1);
+            }
+          }
+
+          // Heavy counterweight block resting partway down along the back shaft wall
+          for (let y = 128; y <= 154; y++) {
+            for (let x = 10; x <= 20; x++) {
+              for (let z = SHAFT_Z0 + 1; z <= SHAFT_Z0 + 2; z++) {
+                const isStripe = (y % 4 === 0);
+                const cc = rustedIronColor(x, y, z);
+                const mult = isStripe ? 0.62 : 0.82;
+                setVoxel(x, y, z, cc[0] * mult, cc[1] * mult, cc[2] * mult, 1);
+              }
+            }
+          }
+
+          // 4) Carve Wide Rectangular Elevator Doorway Portal (gx = 11..47 [width 37], gy = 181..206 [height 26])
+          const DOOR_X0 = 11;
+          const DOOR_X1 = 47;
+          const DOOR_Y0 = floorY + 1;  // gy = 181 (wy = 61)
+          const DOOR_Y1 = floorY + 26; // gy = 206 (wy = 86..87)
+
+          for (let y = DOOR_Y0; y <= DOOR_Y1; y++) {
+            for (let x = DOOR_X0; x <= DOOR_X1; x++) {
+              for (let z = ELEV_WALL_Z - 1; z <= ELEV_WALL_Z; z++) {
+                clearVoxel(x, y, z);
+              }
+            }
+          }
+
+          // Metallic threshold sill under elevator doors
+          for (let x = DOOR_X0 - 1; x <= DOOR_X1 + 1; x++) {
+            for (let z = ELEV_WALL_Z - 1; z <= ELEV_WALL_Z; z++) {
+              const sc = rustedIronColor(x, floorY, z);
+              setVoxel(x, floorY, z, sc[0] * 1.15, sc[1] * 1.15, sc[2] * 1.20, 1);
+            }
+          }
+
+          // Heavy industrial steel elevator surround frame (jambs & lintel)
+          for (let y = DOOR_Y0; y <= DOOR_Y1 + 2; y++) {
+            for (let x = DOOR_X0 - 2; x <= DOOR_X1 + 2; x++) {
+              const isFrame = (x < DOOR_X0 || x > DOOR_X1 || y > DOOR_Y1);
+              if (isFrame) {
+                const fc = rustedIronColor(x, y, ELEV_WALL_Z);
+                setVoxel(x, y, ELEV_WALL_Z, fc[0] * 1.12, fc[1] * 1.15, fc[2] * 1.22, 1);
+                // Slight protruding steel trim on corridor side
+                if (x === DOOR_X0 - 1 || x === DOOR_X1 + 1 || y === DOOR_Y1 + 1) {
+                  setVoxel(x, y, ELEV_WALL_Z + 1, fc[0] * 1.08, fc[1] * 1.12, fc[2] * 1.18, 1);
+                }
+              }
+            }
+          }
+
+          // Vintage Soviet floor indicator housing centered above elevator lintel (gx = 23..35, gy = 210..213)
+          for (let x = 23; x <= 35; x++) {
+            for (let y = DOOR_Y1 + 4; y <= DOOR_Y1 + 7; y++) {
+              const isBorder = (x === 23 || x === 35 || y === DOOR_Y1 + 4 || y === DOOR_Y1 + 7);
+              const isLitNum = (y === DOOR_Y1 + 5 || y === DOOR_Y1 + 6) && (x === 30 || x === 31);
+              if (isBorder) {
+                setVoxel(x, y, ELEV_WALL_Z + 1, 36, 40, 42, 1);
+              } else if (isLitNum) {
+                setVoxel(x, y, ELEV_WALL_Z + 1, 224, 142, 68, 1);
+              } else {
+                setVoxel(x, y, ELEV_WALL_Z + 1, 18, 22, 24, 1);
+              }
+            }
+          }
+
+          // Elevator call button panel to the right of the portal (gx = 50, gy = 192..196)
+          for (let y = floorY + 12; y <= floorY + 16; y++) {
+            const isBtn = (y === floorY + 14);
+            if (isBtn) {
+              setVoxel(DOOR_X1 + 3, y, ELEV_WALL_Z + 1, 218, 134, 62, 1);
+            } else {
+              setVoxel(DOOR_X1 + 3, y, ELEV_WALL_Z + 1, 44, 48, 50, 1);
+            }
+          }
+        }
+
+        buildUpperElevatorWing();
 
         // 4) Carve Tall Staircase Entrance Portals Opening Directly into Each Floor's Long Hallway
         //    Height = 34 voxels, width = 26 voxels (exact match to each staircase flight!)
@@ -828,16 +1158,22 @@
               [
                 '#include <fog_fragment>',
                 'float driftA = sin(vWorldPos.x * 0.032 + uMistTime * 0.18) * 6.5 + cos(vWorldPos.y * 0.041 - uMistTime * 0.14) * 5.0;',
+                'float extMask = smoothstep(-5.0, 1.0, vWorldPos.z);',
                 'float sideDist = abs(vWorldPos.x) + driftA * 0.45;',
                 'float sideT = clamp((sideDist - 78.0) / 58.0, 0.0, 1.0);',
-                'float sideFog = sideT * sideT * (3.0 - 2.0 * sideT);',
+                'float sideFog = sideT * sideT * (3.0 - 2.0 * sideT) * extMask;',
                 'float botDist = (-16.0 - vWorldPos.y) + driftA * 0.55;',
                 'float botT = clamp(botDist / 84.0, 0.0, 1.0);',
-                'float botFog = botT * botT * (3.0 - 2.0 * botT);',
+                'float botFog = botT * botT * (3.0 - 2.0 * botT) * extMask;',
                 'float topT = clamp((vWorldPos.y - 98.0) / 22.0, 0.0, 1.0);',
-                'float topFog = topT * topT * (3.0 - 2.0 * topT);',
+                'float topFog = topT * topT * (3.0 - 2.0 * topT) * extMask;',
                 'float envFog = clamp(max(max(sideFog, botFog), topFog), 0.0, 1.0);',
-                'gl_FragColor.rgb = mix(gl_FragColor.rgb, uMistColor, envFog);'
+                'gl_FragColor.rgb = mix(gl_FragColor.rgb, uMistColor, envFog);',
+                'float shaftMask = smoothstep(-121.2, -123.5, vWorldPos.z);',
+                'float shaftBotT = clamp((55.0 - vWorldPos.y + driftA * 0.4) / 72.0, 0.0, 1.0);',
+                'float shaftTopT = clamp((vWorldPos.y - 101.0) / 18.0, 0.0, 1.0);',
+                'float shaftFog = clamp(max(shaftBotT * shaftBotT, shaftTopT * shaftTopT), 0.0, 1.0) * shaftMask;',
+                'gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(0.032, 0.045, 0.056), shaftFog);'
               ].join('\n')
             );
         };
@@ -1196,7 +1532,8 @@
         return mesh;
       }
 
-      function createCageCrawler(scene) {
+      // Shared horror voxel creature rig factory (reused by both the cage crawler and the elevator cab creature)
+      function buildHorrorCreatureRig(parentContainer) {
         const CV = 0.52; // Fine sub-voxel size for eerie anatomical detail
         const SKIN_MAT = { roughness: 0.66, metalness: 0.05 };
         const HAIR_MAT = { roughness: 0.34, metalness: 0.08 };
@@ -1392,7 +1729,7 @@
         }
 
         const rootGroup = new THREE.Group();
-        scene.add(rootGroup);
+        parentContainer.add(rootGroup);
 
         const bodyPivot = new THREE.Group();
         rootGroup.add(bodyPivot);
@@ -1510,7 +1847,7 @@
           const upper = createLimbSegMesh(sp.uVox, sp.thick, !sp.isArm, true);
           const lower = createLimbSegMesh(sp.lVox, sp.thick * 0.85, !sp.isArm, false);
           const hand = createExtremityMesh(sp.isArm);
-          scene.add(upper, lower, hand);
+          parentContainer.add(upper, lower, hand);
 
           limbs.push({
             spec: sp,
@@ -1528,6 +1865,29 @@
             stepTargetNormal: new THREE.Vector3(0, 0, 1)
           });
         }
+
+        return {
+          rootGroup: rootGroup,
+          bodyPivot: bodyPivot,
+          pelvisMesh: pelvisMesh,
+          chestGroup: chestGroup,
+          neckGroup: neckGroup,
+          headGroup: headGroup,
+          hairChains: hairChains,
+          limbs: limbs
+        };
+      }
+
+      function createCageCrawler(scene) {
+        const rig = buildHorrorCreatureRig(scene);
+        const rootGroup = rig.rootGroup;
+        const bodyPivot = rig.bodyPivot;
+        const pelvisMesh = rig.pelvisMesh;
+        const chestGroup = rig.chestGroup;
+        const neckGroup = rig.neckGroup;
+        const headGroup = rig.headGroup;
+        const hairChains = rig.hairChains;
+        const limbs = rig.limbs;
 
         const CAGE_X_MIN = -29.0;
         const CAGE_X_MAX = 29.0;
@@ -2358,6 +2718,118 @@
         const pPoleL = new THREE.Vector3(-0.08, 0.25, 1.0).normalize();
         const pPoleR = new THREE.Vector3(0.08, 0.25, 1.0).normalize();
         const pXAxis = new THREE.Vector3(1, 0, 0);
+        const pFwd = new THREE.Vector3(0, 0, 1);
+        const pLocalX = new THREE.Vector3(1, 0, 0);
+        const pWorldPos = new THREE.Vector3().copy(basePelvisPos);
+        const pHeadWorld = new THREE.Vector3();
+        const pFootL = new THREE.Vector3().copy(leftFootWorld);
+        const pFootR = new THREE.Vector3().copy(rightFootWorld);
+        const pAnkleL = new THREE.Vector3().copy(leftAnkleWorld);
+        const pAnkleR = new THREE.Vector3().copy(rightAnkleWorld);
+        const pCurvePt = new THREE.Vector3();
+        const pCurveTan = new THREE.Vector3();
+
+        const ELEVATOR_LOOK_TARGET = new THREE.Vector3(-115.5, 74.0, -123.4);
+        const STAND_PELVIS_H = 10.55;
+
+        // Exact voxel floor elevation (stepped for boots, smooth for pelvis)
+        function getSteppedFloorY(x, z) {
+          if (z >= 57.0) return 31.0; // Mid-landing top
+          if (z < 1.0) return 61.0;   // Floor 4 threshold & hallway top
+          if (x < 0.0) {
+            const s = clamp(Math.floor((z - 1.0) / 4.0), 0, 13);
+            return 3.0 + 2.0 * s;     // Lower flight treads
+          }
+          const s = clamp(Math.floor((56.999 - z) / 4.0), 0, 13);
+          return 33.0 + 2.0 * s;      // Upper flight treads
+        }
+
+        function getSmoothFloorY(x, z) {
+          if (z >= 57.0) return 31.0;
+          if (z < 1.0) return 61.0;
+          if (x < 0.0) {
+            return 3.0 + clamp((z - 1.0) / 56.0, 0, 1) * 28.0;
+          }
+          return 31.0 + clamp((57.0 - z) / 56.0, 0, 1) * 30.0;
+        }
+
+        // Complete walking trajectory: finish lower flight -> U-turn on mid-landing ->
+        // climb upper flight -> enter Floor 4 -> turn left past 4 doors -> stop behind corner jamb (-93, -23)
+        const walkPathCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-15.4, 0,  53.2),
+          new THREE.Vector3(-15.4, 0,  61.5),
+          new THREE.Vector3(-12.0, 0,  68.5),
+          new THREE.Vector3(  0.0, 0,  70.0),
+          new THREE.Vector3( 12.0, 0,  68.0),
+          new THREE.Vector3( 14.0, 0,  59.5),
+          new THREE.Vector3( 14.0, 0,  42.0),
+          new THREE.Vector3( 14.0, 0,  22.0),
+          new THREE.Vector3( 14.0, 0,   4.0),
+          new THREE.Vector3( 13.5, 0,  -9.5),
+          new THREE.Vector3(  6.0, 0, -13.2),
+          new THREE.Vector3(-15.0, 0, -13.5),
+          new THREE.Vector3(-42.0, 0, -13.5),
+          new THREE.Vector3(-63.0, 0, -13.8),
+          new THREE.Vector3(-84.0, 0, -16.5),
+          new THREE.Vector3(-91.2, 0, -20.6)
+        ], false, 'centripetal', 0.5);
+
+        const WALK_TOTAL_LEN = walkPathCurve.getLength();
+
+        // Stealthy retreat trajectory: pull back from corner behind wall and walk quietly away (+X)
+        const retreatPathCurve = new THREE.CatmullRomCurve3([
+          new THREE.Vector3(-91.2, 0, -20.6),
+          new THREE.Vector3(-88.8, 0, -17.0),
+          new THREE.Vector3(-82.5, 0, -14.2),
+          new THREE.Vector3(-68.0, 0, -13.5),
+          new THREE.Vector3(-48.0, 0, -13.5),
+          new THREE.Vector3(-30.0, 0, -13.5)
+        ], false, 'centripetal', 0.5);
+
+        const RETREAT_TOTAL_LEN = retreatPathCurve.getLength();
+
+        // Keyframe timings for walk, corner peek, cab drop reaction & stealth retreat
+        const WALK_END_T = 17.5;
+        const PEEK_START_T = 17.5;
+        const PEEK_FULL_T = 19.3;
+        const CAB_IMPACT_T = 23.70;
+        const RETREAT_UNPEEK_START = 27.60;
+        const RETREAT_UNPEEK_END = 28.90;
+        const RETREAT_WALK_START = 28.45;
+        const RETREAT_WALK_END = 35.20;
+
+        function sampleWalkU(t) {
+          if (t <= 0.0) return 0.0;
+          if (t >= WALK_END_T) return 1.0;
+          const knotsT = [0.0, 3.6, 8.2, 9.6, 10.4, 15.8, 17.5];
+          const knotsU = [0.0, 0.20, 0.45, 0.52, 0.56, 0.93, 1.0];
+          for (let i = 0; i < knotsT.length - 1; i++) {
+            if (t <= knotsT[i + 1]) {
+              let segT = (t - knotsT[i]) / (knotsT[i + 1] - knotsT[i]);
+              if (i === 0) {
+                segT = lerp(segT, segT * segT * (3 - 2 * segT), 0.35);
+              } else if (i === knotsT.length - 2) {
+                segT = 1.0 - Math.pow(1.0 - segT, 1.85);
+              }
+              return lerp(knotsU[i], knotsU[i + 1], segT);
+            }
+          }
+          return 1.0;
+        }
+
+        function sampleRetreatU(t) {
+          if (t <= RETREAT_WALK_START) return 0.0;
+          if (t >= RETREAT_WALK_END) return 1.0;
+          const raw = (t - RETREAT_WALK_START) / (RETREAT_WALK_END - RETREAT_WALK_START);
+          // Slow, tentative start backing out of the corner, brisk quiet stride down the hall, gentle stop
+          return raw * raw * (3.0 - 2.0 * raw);
+        }
+
+        function lerpAngle(a, b, t) {
+          let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
+          if (diff < -Math.PI) diff += Math.PI * 2;
+          return a + diff * t;
+        }
 
         function alignPersonBone(mesh, fromPos, toPos, pole) {
           pV1.subVectors(toPos, fromPos);
@@ -2392,54 +2864,66 @@
           outKnee.copy(hip).addScaledVector(pV1, L1 * cosA).addScaledVector(pV2, L1 * sinA);
         }
 
+        let mode = 'idle'; // 'idle' | 'cinematic' | 'retreated' | 'paused'
         let curHeadYaw = 0;
         let curHeadPitch = -0.35;
+        let curHeadRoll = 0;
         let curTorsoYaw = 0;
+        let curTorsoPitch = 0.14;
+        let curTorsoRoll = 0;
+        let curBodyYaw = 0;
+        let curPosX = basePelvisPos.x;
+        let curPosZ = basePelvisPos.z;
+        let walkPhase = 0;
+        let prevWalkU = 0;
+        let prevRetreatU = 0;
         let fearRecoil = 0;
+        let savedPeekAmount = 0;
 
-        function update(dt, tSec, creaturePos, creatureMood) {
-          const distToCreature = creaturePos ? pelvisGroup.position.distanceTo(creaturePos) : 80;
-          const targetFear = (creatureMood === 'burst' || distToCreature < 34) ? 1.0 : 0.0;
-          fearRecoil = lerp(fearRecoil, targetFear, clamp(dt * 3.5, 0, 1));
+        function startCinematicPose() {
+          mode = 'cinematic';
+          curPosX = basePelvisPos.x;
+          curPosZ = basePelvisPos.z;
+          curBodyYaw = 0;
+          walkPhase = 0;
+          prevWalkU = 0;
+          prevRetreatU = 0;
+          savedPeekAmount = 0;
+        }
 
-          const breathFreq = lerp(2.2, 4.1, fearRecoil);
-          const breath = Math.sin(tSec * breathFreq);
-          const sway = Math.sin(tSec * 0.85) * 0.14;
-
-          pelvisGroup.position.set(
-            basePelvisPos.x + sway,
-            basePelvisPos.y + breath * 0.10 - fearRecoil * 0.35,
-            basePelvisPos.z - fearRecoil * 0.35
-          );
-          pelvisGroup.rotation.set(0.06 + fearRecoil * 0.06, sway * 0.08, 0);
-
-          let desiredHeadYaw = 0.08;
-          let desiredHeadPitch = -0.45;
-          let desiredTorsoYaw = 0.04;
-
-          if (creaturePos) {
-            pV1.subVectors(creaturePos, pelvisGroup.position);
-            const horiz = Math.max(1.0, Math.hypot(pV1.x, pV1.z));
-            const worldYaw = Math.atan2(pV1.x, pV1.z);
-            const worldPitch = -Math.atan2(pV1.y - 6.5, horiz);
-
-            desiredTorsoYaw = clamp(worldYaw * 0.42, -0.48, 0.48);
-            desiredHeadYaw = clamp(worldYaw - desiredTorsoYaw, -0.95, 0.95);
-            desiredHeadPitch = clamp(worldPitch, -0.92, 0.35);
+        function stopCinematicPose(completed) {
+          if (completed) {
+            mode = 'retreated';
+            curPosX = -30.0;
+            curPosZ = -13.5;
+            curBodyYaw = Math.PI * 0.5;
+            savedPeekAmount = 0;
+          } else {
+            mode = 'paused';
           }
+        }
 
-          const trackSmooth = clamp(dt * 4.5, 0, 1);
-          curTorsoYaw = lerp(curTorsoYaw, desiredTorsoYaw, trackSmooth);
-          curHeadYaw = lerp(curHeadYaw, desiredHeadYaw, trackSmooth);
-          curHeadPitch = lerp(curHeadPitch, desiredHeadPitch, trackSmooth);
+        function resetToIdle() {
+          mode = 'idle';
+          curPosX = basePelvisPos.x;
+          curPosZ = basePelvisPos.z;
+          curBodyYaw = 0;
+          walkPhase = 0;
+          prevWalkU = 0;
+          prevRetreatU = 0;
+          savedPeekAmount = 0;
+          torsoGroup.position.set(0, 0.65, 0);
+        }
 
-          torsoGroup.rotation.set(0.14 + breath * 0.025 + fearRecoil * 0.06, curTorsoYaw, 0);
-          headPivot.rotation.set(curHeadPitch + breath * 0.015, curHeadYaw, -curHeadYaw * 0.10);
+        function updateLegsFromFeet(bodyYaw, bootPitchL, bootPitchR) {
+          const sinY = Math.sin(bodyYaw);
+          const cosY = Math.cos(bodyYaw);
+          pFwd.set(sinY, 0, cosY);
+          pLocalX.set(cosY, 0, -sinY);
 
-          leftShoulder.rotation.set(-0.22 - breath * 0.03, 0.0, 0.28 + fearRecoil * 0.12);
-          leftElbow.rotation.set(-0.55 - fearRecoil * 0.18, 0.0, -0.10);
-          rightShoulder.rotation.set(-0.62 - fearRecoil * 0.32 - breath * 0.04, 0.0, -0.18 - fearRecoil * 0.08);
-          rightElbow.rotation.set(-1.15 - fearRecoil * 0.30, 0.0, 0.14);
+          // Rotate knee pole vectors with the character's facing direction
+          pPoleL.copy(pFwd).addScaledVector(pLocalX, -0.08).addScaledVector(THREE.Object3D.DefaultUp, 0.25).normalize();
+          pPoleR.copy(pFwd).addScaledVector(pLocalX,  0.08).addScaledVector(THREE.Object3D.DefaultUp, 0.25).normalize();
 
           pelvisGroup.updateMatrixWorld(true);
           pHipL.set(-1.35, -0.45, 0.0);
@@ -2447,16 +2931,1258 @@
           pelvisGroup.localToWorld(pHipL);
           pelvisGroup.localToWorld(pHipR);
 
-          solvePersonKnee(pHipL, leftAnkleWorld, pPoleL, LEG_U_LEN, LEG_L_LEN, pKnee);
-          alignPersonBone(leftThigh, pHipL, pKnee, pPoleL);
-          alignPersonBone(leftCalf, pKnee, leftAnkleWorld, pPoleL);
+          pAnkleL.set(pFootL.x - sinY * 0.4, pFootL.y + 1.05, pFootL.z - cosY * 0.4);
+          pAnkleR.set(pFootR.x - sinY * 0.4, pFootR.y + 1.05, pFootR.z - cosY * 0.4);
 
-          solvePersonKnee(pHipR, rightAnkleWorld, pPoleR, LEG_U_LEN, LEG_L_LEN, pKnee);
+          leftBoot.position.copy(pFootL);
+          leftBoot.rotation.order = 'YXZ';
+          leftBoot.rotation.set(bootPitchL, bodyYaw + 0.04, 0);
+
+          rightBoot.position.copy(pFootR);
+          rightBoot.rotation.order = 'YXZ';
+          rightBoot.rotation.set(bootPitchR, bodyYaw - 0.04, 0);
+
+          solvePersonKnee(pHipL, pAnkleL, pPoleL, LEG_U_LEN, LEG_L_LEN, pKnee);
+          alignPersonBone(leftThigh, pHipL, pKnee, pPoleL);
+          alignPersonBone(leftCalf, pKnee, pAnkleL, pPoleL);
+
+          solvePersonKnee(pHipR, pAnkleR, pPoleR, LEG_U_LEN, LEG_L_LEN, pKnee);
           alignPersonBone(rightThigh, pHipR, pKnee, pPoleR);
-          alignPersonBone(rightCalf, pKnee, rightAnkleWorld, pPoleR);
+          alignPersonBone(rightCalf, pKnee, pAnkleR, pPoleR);
         }
 
-        return { update: update };
+        function update(dt, tSec, creaturePos, creatureMood, cineTime) {
+          // 1) Original idle behavior on the lower stairs before cinematic is launched
+          if (mode === 'idle') {
+            const distToCreature = creaturePos ? pelvisGroup.position.distanceTo(creaturePos) : 80;
+            const targetFear = (creatureMood === 'burst' || distToCreature < 34) ? 1.0 : 0.0;
+            fearRecoil = lerp(fearRecoil, targetFear, clamp(dt * 3.5, 0, 1));
+
+            const breathFreq = lerp(2.2, 4.1, fearRecoil);
+            const breath = Math.sin(tSec * breathFreq);
+            const sway = Math.sin(tSec * 0.85) * 0.14;
+
+            pelvisGroup.position.set(
+              basePelvisPos.x + sway,
+              basePelvisPos.y + breath * 0.10 - fearRecoil * 0.35,
+              basePelvisPos.z - fearRecoil * 0.35
+            );
+            pelvisGroup.rotation.set(0.06 + fearRecoil * 0.06, sway * 0.08, 0);
+            torsoGroup.position.set(0, 0.65, 0);
+
+            let desiredHeadYaw = 0.08;
+            let desiredHeadPitch = -0.45;
+            let desiredTorsoYaw = 0.04;
+
+            if (creaturePos) {
+              pV1.subVectors(creaturePos, pelvisGroup.position);
+              const horiz = Math.max(1.0, Math.hypot(pV1.x, pV1.z));
+              const worldYaw = Math.atan2(pV1.x, pV1.z);
+              const worldPitch = -Math.atan2(pV1.y - 6.5, horiz);
+
+              desiredTorsoYaw = clamp(worldYaw * 0.42, -0.48, 0.48);
+              desiredHeadYaw = clamp(worldYaw - desiredTorsoYaw, -0.95, 0.95);
+              desiredHeadPitch = clamp(worldPitch, -0.92, 0.35);
+            }
+
+            const trackSmooth = clamp(dt * 4.5, 0, 1);
+            curTorsoYaw = lerp(curTorsoYaw, desiredTorsoYaw, trackSmooth);
+            curHeadYaw = lerp(curHeadYaw, desiredHeadYaw, trackSmooth);
+            curHeadPitch = lerp(curHeadPitch, desiredHeadPitch, trackSmooth);
+
+            torsoGroup.rotation.set(0.14 + breath * 0.025 + fearRecoil * 0.06, curTorsoYaw, 0);
+            headPivot.rotation.set(curHeadPitch + breath * 0.015, curHeadYaw, -curHeadYaw * 0.10);
+
+            leftShoulder.rotation.set(-0.22 - breath * 0.03, 0.0, 0.28 + fearRecoil * 0.12);
+            leftElbow.rotation.set(-0.55 - fearRecoil * 0.18, 0.0, -0.10);
+            rightShoulder.rotation.set(-0.62 - fearRecoil * 0.32 - breath * 0.04, 0.0, -0.18 - fearRecoil * 0.08);
+            rightElbow.rotation.set(-1.15 - fearRecoil * 0.30, 0.0, 0.14);
+
+            pFootL.copy(leftFootWorld);
+            pFootR.copy(rightFootWorld);
+            updateLegsFromFeet(0, 0, 0);
+
+            pWorldPos.copy(pelvisGroup.position);
+            headPivot.getWorldPosition(pHeadWorld);
+            return;
+          }
+
+          // 2) Cinematic walk, brief creature side-glance, corner peek & stealthy retreat down opposite corridor
+          let moveBlend = 0.0;
+          let isStairs = false;
+          let peekAmount = savedPeekAmount;
+          let glanceWeight = 0.0;
+          let stealthWeight = 0.0;
+          let retreatBackGlance = 0.0;
+          let impactFlinch = 0.0;
+
+          if (mode === 'cinematic') {
+            const t = Math.max(0, cineTime || 0);
+            const cornerYaw = Math.PI + 0.14;
+
+            if (t < RETREAT_WALK_START) {
+              const u = sampleWalkU(t);
+              const du = Math.max(0, u - prevWalkU);
+              prevWalkU = u;
+
+              walkPathCurve.getPointAt(u, pCurvePt);
+              walkPathCurve.getTangentAt(Math.min(u, 0.999), pCurveTan);
+
+              curPosX = pCurvePt.x;
+              curPosZ = pCurvePt.z;
+
+              const stepDist = du * WALK_TOTAL_LEN;
+              walkPhase += stepDist * 0.64;
+
+              const instSpeed = dt > 0.0005 ? (stepDist / dt) : 0;
+              moveBlend = clamp(instSpeed / 9.5, 0, 1);
+
+              isStairs = (curPosZ >= 1.0 && curPosZ < 57.0);
+
+              const pathYaw = Math.atan2(pCurveTan.x, pCurveTan.z);
+              const turnToCorner = smoothstep(16.0, 17.5, t);
+              const targetYaw = lerpAngle(pathYaw, cornerYaw, turnToCorner);
+              curBodyYaw = t < 0.05 ? targetYaw : lerpAngle(curBodyYaw, targetYaw, clamp(dt * 8.5, 0, 1));
+
+              // Brief sideways glance ("de reojo") toward the cage creature while entering Floor 4
+              const glanceIn = smoothstep(7.7, 8.35, t);
+              const glanceOut = 1.0 - smoothstep(9.15, 9.95, t);
+              glanceWeight = glanceIn * glanceOut;
+
+              // Peek out at corner, flinch on cab impact, then pull stealthily back as creature starts rising
+              const peekIn = smoothstep(PEEK_START_T, PEEK_FULL_T, t);
+              const peekOut = 1.0 - smoothstep(RETREAT_UNPEEK_START, RETREAT_UNPEEK_END, t);
+              peekAmount = peekIn * peekOut;
+              savedPeekAmount = peekAmount;
+
+              // Brief startled recoil right when the elevator cab slams down
+              if (t >= CAB_IMPACT_T && t < CAB_IMPACT_T + 0.65) {
+                const it = t - CAB_IMPACT_T;
+                impactFlinch = Math.sin(clamp(it / 0.14, 0, 1) * Math.PI * 0.5) * Math.exp(-it * 4.5);
+              }
+            } else {
+              // Stealthy retreat: pull out of corner and walk quietly away toward +X
+              const ru = sampleRetreatU(t);
+              const dru = Math.max(0, ru - prevRetreatU);
+              prevRetreatU = ru;
+
+              retreatPathCurve.getPointAt(ru, pCurvePt);
+              retreatPathCurve.getTangentAt(Math.min(ru, 0.999), pCurveTan);
+
+              curPosX = pCurvePt.x;
+              curPosZ = pCurvePt.z;
+
+              const stepDist = dru * RETREAT_TOTAL_LEN;
+              walkPhase += stepDist * 0.62;
+
+              const instSpeed = dt > 0.0005 ? (stepDist / dt) : 0;
+              moveBlend = clamp(instSpeed / 8.0, 0, 1);
+
+              const peekOut = 1.0 - smoothstep(RETREAT_UNPEEK_START, RETREAT_UNPEEK_END, t);
+              peekAmount = peekOut;
+              savedPeekAmount = peekAmount;
+
+              stealthWeight = smoothstep(RETREAT_WALK_START, RETREAT_WALK_START + 0.9, t);
+
+              // Smoothly pivot from facing the corner (-Z) to walking away down the opposite side (+X)
+              const retreatYaw = Math.atan2(pCurveTan.x, pCurveTan.z);
+              const pivotT = smoothstep(RETREAT_WALK_START, RETREAT_WALK_START + 1.15, t);
+              const targetYaw = lerpAngle(cornerYaw, retreatYaw, pivotT);
+              curBodyYaw = lerpAngle(curBodyYaw, targetYaw, clamp(dt * 6.5, 0, 1));
+
+              // One brief, nervous glance back over left shoulder toward the elevator wing while retreating
+              const bgIn = smoothstep(30.6, 31.3, t);
+              const bgOut = 1.0 - smoothstep(31.9, 32.7, t);
+              retreatBackGlance = bgIn * bgOut;
+            }
+          } else if (mode === 'retreated') {
+            peekAmount = 0.0;
+            moveBlend = 0.0;
+            stealthWeight = 0.45;
+            curBodyYaw = Math.PI * 0.5;
+          } else {
+            // 'paused' mid-cinematic when user clicks Detener early
+            moveBlend = 0.0;
+          }
+
+          const sinY = Math.sin(curBodyYaw);
+          const cosY = Math.cos(curBodyYaw);
+          pFwd.set(sinY, 0, cosY);
+          pLocalX.set(cosY, 0, -sinY);
+
+          const baseFloorY = getSmoothFloorY(curPosX, curPosZ);
+          const breath = Math.sin(tSec * (peekAmount > 0.3 || stealthWeight > 0.2 ? 3.4 : 2.3));
+
+          // Natural double-frequency vertical walk bob (lower & quieter during stealth retreat)
+          const walkBob = (1.0 - Math.abs(Math.sin(walkPhase))) * (stealthWeight > 0.2 ? 0.26 : 0.44) * moveBlend;
+          const hipYawWalk = Math.sin(walkPhase) * (stealthWeight > 0.2 ? 0.05 : 0.08) * moveBlend;
+          const hipRollWalk = Math.sin(walkPhase) * (stealthWeight > 0.2 ? 0.03 : 0.045) * moveBlend;
+
+          // Subtle weight shift onto front-left foot while leaning torso around the corner
+          const peekWeightShift = peekAmount * 0.65 - impactFlinch * 0.45;
+          const pelvisX = curPosX + pLocalX.x * peekWeightShift;
+          const pelvisZ = curPosZ + pLocalX.z * peekWeightShift;
+          const pelvisY = baseFloorY + STAND_PELVIS_H + walkBob + breath * 0.08
+            - (isStairs ? 0.25 * moveBlend : 0)
+            - peekAmount * 0.22
+            - stealthWeight * 0.45
+            - impactFlinch * 0.35;
+
+          pelvisGroup.position.set(pelvisX, pelvisY, pelvisZ);
+          pelvisGroup.rotation.order = 'YXZ';
+          pelvisGroup.rotation.set(
+            (isStairs ? 0.12 * moveBlend : 0.04) + peekAmount * 0.05 + stealthWeight * 0.08,
+            curBodyYaw + hipYawWalk,
+            hipRollWalk
+          );
+
+          // Torso & head pose: walking counter-twist, creature glance, corner peek, or stealth retreat
+          let desiredTorsoYaw = -Math.sin(walkPhase) * (stealthWeight > 0.2 ? 0.06 : 0.10) * moveBlend;
+          let desiredTorsoPitch = (isStairs ? 0.20 : 0.09) * moveBlend + 0.04 + stealthWeight * 0.14 + breath * 0.02;
+          let desiredTorsoRoll = 0.0;
+          let desiredHeadYaw = 0.0;
+          let desiredHeadPitch = isStairs ? -0.10 : (-0.02 - stealthWeight * 0.08);
+          let desiredHeadRoll = 0.0;
+
+          // 2A) Sideways glance back toward the creature on the iron cage when entering Floor 4
+          if (glanceWeight > 0.001 && creaturePos) {
+            const dx = creaturePos.x - pelvisX;
+            const dy = creaturePos.y - (pelvisY + 7.2);
+            const dz = creaturePos.z - pelvisZ;
+            const locZ = dx * sinY + dz * cosY;
+            const locX = dx * cosY - dz * sinY;
+            const relYaw = Math.atan2(locX, locZ);
+            const horiz = Math.max(4.0, Math.hypot(dx, dz));
+            const relPitch = clamp(-Math.atan2(dy, horiz), -0.52, 0.25);
+
+            const glanceTorso = clamp(relYaw * 0.34, -0.44, 0.44);
+            const glanceHead = clamp(relYaw - glanceTorso, -1.16, 1.16);
+
+            desiredTorsoYaw = lerp(desiredTorsoYaw, glanceTorso, glanceWeight);
+            desiredHeadYaw = lerp(desiredHeadYaw, glanceHead, glanceWeight);
+            desiredHeadPitch = lerp(desiredHeadPitch, relPitch, glanceWeight);
+            desiredHeadRoll = lerp(desiredHeadRoll, -Math.sign(glanceHead) * 0.08, glanceWeight);
+          }
+
+          // 2B) Corner peek: legs stay behind the corner wall while torso & head lean out to look at elevator
+          torsoGroup.position.set(peekAmount * 0.90 - impactFlinch * 0.35, 0.65 - peekAmount * 0.08, peekAmount * 0.35);
+          if (peekAmount > 0.001) {
+            const estHeadX = pelvisX + pLocalX.x * 2.9 + pFwd.x * 1.4;
+            const estHeadY = pelvisY + 7.4;
+            const estHeadZ = pelvisZ + pLocalX.z * 2.9 + pFwd.z * 1.4;
+
+            const ex = ELEVATOR_LOOK_TARGET.x - estHeadX;
+            const ey = ELEVATOR_LOOK_TARGET.y - estHeadY;
+            const ez = ELEVATOR_LOOK_TARGET.z - estHeadZ;
+            const locZ = ex * sinY + ez * cosY;
+            const locX = ex * cosY - ez * sinY;
+            const elevYaw = clamp(Math.atan2(locX, Math.max(1.0, locZ)), -0.75, 0.75);
+            const elevPitch = clamp(-Math.atan2(ey, Math.max(8.0, Math.hypot(ex, ez))), -0.35, 0.35);
+
+            desiredTorsoRoll = lerp(desiredTorsoRoll, -0.34 + impactFlinch * 0.14, peekAmount);
+            desiredTorsoPitch = lerp(desiredTorsoPitch, 0.22 + breath * 0.025 - impactFlinch * 0.08, peekAmount);
+            desiredTorsoYaw = lerp(desiredTorsoYaw, elevYaw * 0.35, peekAmount);
+
+            desiredHeadYaw = lerp(desiredHeadYaw, elevYaw * 0.65 + Math.sin(tSec * 0.9) * 0.03, peekAmount);
+            desiredHeadPitch = lerp(desiredHeadPitch, elevPitch - 0.14 + breath * 0.015, peekAmount);
+            desiredHeadRoll = lerp(desiredHeadRoll, 0.20, peekAmount);
+          }
+
+          // 2C) Brief nervous glance back over left shoulder while walking stealthily away
+          if (retreatBackGlance > 0.001) {
+            desiredTorsoYaw = lerp(desiredTorsoYaw, 0.32, retreatBackGlance);
+            desiredHeadYaw = lerp(desiredHeadYaw, 0.98, retreatBackGlance);
+            desiredHeadPitch = lerp(desiredHeadPitch, -0.05, retreatBackGlance);
+          }
+
+          const poseSmooth = clamp(dt * 8.5, 0, 1);
+          curTorsoYaw = lerp(curTorsoYaw, desiredTorsoYaw, poseSmooth);
+          curTorsoPitch = lerp(curTorsoPitch, desiredTorsoPitch, poseSmooth);
+          curTorsoRoll = lerp(curTorsoRoll, desiredTorsoRoll, poseSmooth);
+          curHeadYaw = lerp(curHeadYaw, desiredHeadYaw, poseSmooth);
+          curHeadPitch = lerp(curHeadPitch, desiredHeadPitch, poseSmooth);
+          curHeadRoll = lerp(curHeadRoll, desiredHeadRoll, poseSmooth);
+
+          torsoGroup.rotation.order = 'YXZ';
+          torsoGroup.rotation.set(curTorsoPitch, curTorsoYaw, curTorsoRoll);
+          headPivot.rotation.order = 'YXZ';
+          headPivot.rotation.set(curHeadPitch, curHeadYaw, curHeadRoll);
+
+          // Animated arms: opposite swing while walking, cautious braced posture when peeking or sneaking away
+          const phaseSin = Math.sin(walkPhase);
+          const armSwingAmp = lerp(0.56, 0.28, stealthWeight);
+          const walkArmL = phaseSin * armSwingAmp * moveBlend - stealthWeight * 0.22;
+          const walkArmR = -phaseSin * armSwingAmp * moveBlend - stealthWeight * 0.22;
+          const walkElbowL = lerp(-0.22, -0.74, clamp(0.5 - phaseSin * 0.5, 0, 1)) * moveBlend - 0.18 * (1 - moveBlend) - stealthWeight * 0.36;
+          const walkElbowR = lerp(-0.22, -0.74, clamp(0.5 + phaseSin * 0.5, 0, 1)) * moveBlend - 0.18 * (1 - moveBlend) - stealthWeight * 0.36;
+
+          const shLX = lerp(walkArmL, -0.54 - breath * 0.02, peekAmount);
+          const shLZ = lerp(0.08 + 0.04 * moveBlend + stealthWeight * 0.06, 0.12, peekAmount);
+          const elLX = lerp(walkElbowL, -0.96, peekAmount);
+
+          const shRX = lerp(walkArmR, -0.34 - breath * 0.02, peekAmount);
+          const shRZ = lerp(-0.08 - 0.04 * moveBlend - stealthWeight * 0.06, -0.18, peekAmount);
+          const elRX = lerp(walkElbowR, -0.78, peekAmount);
+
+          leftShoulder.rotation.set(shLX, 0.0, shLZ);
+          leftElbow.rotation.set(elLX, 0.0, -0.06);
+          rightShoulder.rotation.set(shRX, 0.0, shRZ);
+          rightElbow.rotation.set(elRX, 0.0, 0.06);
+
+          // Procedural stepped foot placement along the walking / stealth retreat path
+          const strideLen = isStairs ? 2.15 : lerp(2.85, 2.25, stealthWeight);
+          const liftH = isStairs ? 2.85 : lerp(1.75, 1.15, stealthWeight);
+          const stanceHalfW = 1.38;
+
+          const fLStride = Math.sin(walkPhase) * strideLen * moveBlend - peekAmount * 0.65;
+          const fRStride = Math.sin(walkPhase + Math.PI) * strideLen * moveBlend + peekAmount * 0.65;
+
+          const fLLift = Math.pow(Math.max(0, Math.cos(walkPhase)), 0.85) * liftH * moveBlend;
+          const fRLift = Math.pow(Math.max(0, Math.cos(walkPhase + Math.PI)), 0.85) * liftH * moveBlend;
+
+          const lx = curPosX - pLocalX.x * stanceHalfW + pFwd.x * fLStride;
+          const lz = curPosZ - pLocalX.z * stanceHalfW + pFwd.z * fLStride;
+          const rx = curPosX + pLocalX.x * stanceHalfW + pFwd.x * fRStride;
+          const rz = curPosZ + pLocalX.z * stanceHalfW + pFwd.z * fRStride;
+
+          const ly = getSteppedFloorY(lx, lz) + fLLift;
+          const ry = getSteppedFloorY(rx, rz) + fRLift;
+
+          pFootL.set(lx, ly, lz);
+          pFootR.set(rx, ry, rz);
+
+          const bootPitchL = -Math.sin(walkPhase) * 0.22 * moveBlend;
+          const bootPitchR = -Math.sin(walkPhase + Math.PI) * 0.22 * moveBlend;
+
+          updateLegsFromFeet(curBodyYaw, bootPitchL, bootPitchR);
+
+          pWorldPos.copy(pelvisGroup.position);
+          headPivot.getWorldPosition(pHeadWorld);
+        }
+
+        return {
+          update: update,
+          startCinematicPose: startCinematicPose,
+          stopCinematicPose: stopCinematicPose,
+          resetToIdle: resetToIdle,
+          getWorldPosition: function () { return pWorldPos; },
+          getHeadWorldPosition: function () { return pHeadWorld; }
+        };
+      }
+
+      // =========================================================================
+      // 7D. VOXEL ELEVATOR CAB, CAB CREATURE, HANGING CABLES, MIST & DOORS
+      // =========================================================================
+      function createElevatorSystem(scene) {
+        const ELEV_CX = -115.5;
+        const ELEV_FLOOR_Y = 61.0;
+        const CAB_DROP_START_Y = ELEV_FLOOR_Y + 66.0;
+        const DOOR_Z = -122.4;
+        const CAB_CENTER_Z = -135.5;
+
+        // Cinematic elevator event timestamps (synchronized with character corner peek & retreat)
+        const GLITCH_START_T = 19.30;
+        const FULL_OPEN_START_T = 21.60;
+        const FULL_OPEN_END_T = 22.15;
+        const CAB_DROP_START_T = 23.15;  // ~1 full second staring into empty foggy shaft
+        const CAB_IMPACT_T = 23.70;      // Violent stop jammed at Floor 4
+        const CREATURE_RISE_START_T = 24.85; // Stays collapsed on floor for ~1.15s from drop inertia before stirring
+        const CREATURE_RISE_END_T = 30.45;   // Slow, eerie limb-by-limb 4-legged rise
+
+        const elevatorRoot = new THREE.Group();
+        scene.add(elevatorRoot);
+
+        function brushedSteelColor(x, y, z, darkBias) {
+          const streak = noise2(x * 0.28 + 4.3, y * 0.08 + z * 0.15);
+          const fine = hash3(x * 3 + 7, y * 5 + 11, z * 7 + 13);
+          const rust = fbm2(x * 0.19 + 17.2, y * 0.16 + 3.4);
+          const lowGrime = y < 5 ? (5 - y) * 5.2 : 0;
+          let lum = 108 + (streak - 0.5) * 32 + (fine - 0.5) * 18 - lowGrime - (darkBias || 0);
+          lum = clamp(lum, 26, 168);
+          if (rust > 0.66) {
+            const rt = clamp((rust - 0.66) / 0.25, 0, 1);
+            return [
+              lerp(lum * 0.94, 114, rt * 0.65),
+              lerp(lum * 0.98, 62, rt * 0.65),
+              lerp(lum * 1.04, 42, rt * 0.65)
+            ];
+          }
+          return [lum * 0.92, lum * 0.97, lum * 1.03];
+        }
+
+        function cabWallColor(x, y, z) {
+          const n = hash3(x * 5 + 3, y * 3 + 19, z * 7 + 1);
+          const grime = fbm2(x * 0.14 + z * 0.14, y * 0.12);
+          const stain = grime < 0.42 ? (0.42 - grime) * 0.75 : 0;
+          if (y <= 9) {
+            const v = (54 + (n - 0.5) * 14) * (1 - stain * 0.45);
+            return [v * 0.84, v * 0.96, v * 0.90];
+          }
+          const v = (88 + (n - 0.5) * 18) * (1 - stain * 0.50);
+          return [v * 0.96, v * 0.95, v * 0.88];
+        }
+
+        // 1) Wide Rectangular Voxel Elevator Cab (42 wide x 28 tall x 22 deep, Y pivot at floor = 0)
+        const cabGroup = new THREE.Group();
+        cabGroup.position.set(ELEV_CX, ELEV_FLOOR_Y, CAB_CENTER_Z);
+        elevatorRoot.add(cabGroup);
+
+        function buildCabMesh() {
+          const cells = [];
+          const HALF_W = 21;
+          const CAB_H = 28;
+          const HALF_D = 11;
+
+          for (let y = 0; y <= CAB_H; y++) {
+            for (let z = -HALF_D; z <= HALF_D; z++) {
+              for (let x = -HALF_W; x <= HALF_W; x++) {
+                const isFloor = (y === 0);
+                const isCeil = (y === CAB_H);
+                const isBack = (z === -HALF_D);
+                const isSide = (x === -HALF_W || x === HALF_W);
+                const isFrontHeader = (z === HALF_D && y >= 26);
+                const isFrontJamb = (z === HALF_D && Math.abs(x) >= 19);
+
+                if (!(isFloor || isCeil || isBack || isSide || isFrontHeader || isFrontJamb)) continue;
+
+                let c;
+                if (isFloor) {
+                  const grate = ((Math.abs(x) + Math.abs(z)) & 1) === 0;
+                  const base = grate ? 46 : 34;
+                  const f = hash3(x, y, z) * 10;
+                  c = [base + f, base + f, base + f + 2];
+                } else if (isCeil) {
+                  const isLightPanel = (Math.abs(x) <= 8 && Math.abs(z) <= 3);
+                  if (isLightPanel) {
+                    c = [196, 204, 178];
+                  } else {
+                    c = brushedSteelColor(x, y, z, 28);
+                  }
+                } else if (isFrontHeader || isFrontJamb) {
+                  c = brushedSteelColor(x, y, z, 18);
+                } else {
+                  const isSeam = (y === 10 || (isBack && (x === -7 || x === 7)) || (isSide && z === 0));
+                  c = cabWallColor(x, y, z);
+                  if (isSeam) {
+                    c = [c[0] * 0.68, c[1] * 0.68, c[2] * 0.70];
+                  }
+                }
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+
+          // Metallic handrail along back & side walls inside the cab
+          for (let x = -HALF_W + 2; x <= HALF_W - 2; x++) {
+            const rc = brushedSteelColor(x, 11, -HALF_D + 1, -18);
+            cells.push([x, 11, -HALF_D + 1, rc[0], rc[1], rc[2]]);
+          }
+          for (let z = -HALF_D + 2; z <= HALF_D - 3; z++) {
+            const rcL = brushedSteelColor(-HALF_W + 1, 11, z, -18);
+            const rcR = brushedSteelColor(HALF_W - 1, 11, z, -18);
+            cells.push([-HALF_W + 1, 11, z, rcL[0], rcL[1], rcL[2]]);
+            cells.push([HALF_W - 1, 11, z, rcR[0], rcR[1], rcR[2]]);
+          }
+
+          // Illuminated control button panel on inner right front jamb
+          for (let y = 11; y <= 17; y++) {
+            const isLit = (y === 15 || y === 13);
+            const pc = isLit ? [224, 156, 72] : [36, 40, 44];
+            cells.push([HALF_W - 1, y, HALF_D - 2, pc[0], pc[1], pc[2]]);
+          }
+
+          // Exterior roof structural crosshead beam & central hoist pulley sheave
+          for (let x = -HALF_W; x <= HALF_W; x++) {
+            for (let z = -1; z <= 1; z++) {
+              const bc = rustedIronColor(x, CAB_H + 1, z);
+              cells.push([x, CAB_H + 1, z, bc[0], bc[1], bc[2]]);
+              if (Math.abs(x) <= 5) {
+                cells.push([x, CAB_H + 2, z, bc[0] * 0.9, bc[1] * 0.9, bc[2] * 0.9]);
+              }
+            }
+          }
+          for (let x = -3; x <= 3; x++) {
+            for (let y = CAB_H + 3; y <= CAB_H + 5; y++) {
+              const pc = rustedIronColor(x, y, 0);
+              cells.push([x, y, 0, pc[0] * 1.1, pc[1] * 1.1, pc[2] * 1.1]);
+            }
+          }
+
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, 1.0, { roughness: 0.72, metalness: 0.28 });
+        }
+
+        const cabMesh = buildCabMesh();
+        cabGroup.add(cabMesh);
+
+        // Flickering sickly overhead light + subtle front fill inside the elevator cab
+        const cabLight = new THREE.PointLight(0xd6d2a4, 2.35, 64, 1.55);
+        cabLight.position.set(0, 24.5, 2.0);
+        cabGroup.add(cabLight);
+
+        const cabFrontFill = new THREE.PointLight(0x9fb8b6, 1.35, 46, 1.55);
+        cabFrontFill.position.set(0, 8.0, 9.0);
+        cabGroup.add(cabFrontFill);
+
+        // Faint cold shaft light illuminating the hanging cables & mist when shaft is empty
+        const shaftEmptyLight = new THREE.PointLight(0x527082, 1.15, 86, 1.50);
+        shaftEmptyLight.position.set(ELEV_CX, 84.0, -135.5);
+        elevatorRoot.add(shaftEmptyLight);
+
+        // Warm indicator glow outside the elevator portal
+        const elevIndicatorLight = new THREE.PointLight(0xdc944c, 0.95, 34, 1.8);
+        elevIndicatorLight.position.set(ELEV_CX, ELEV_FLOOR_Y + 29.5, DOOR_Z + 3.5);
+        elevatorRoot.add(elevIndicatorLight);
+
+        // 1B) Reused Voxel Creature Inside the Elevator Cab (ALWAYS quadrupedal / on all 4 limbs)
+        //     Slams flat onto the cab floor from drop inertia, stays eerily still, then slowly rises on all fours
+        function createCabCreature(parentCab) {
+          const scaleGroup = new THREE.Group();
+          scaleGroup.position.set(0, 1.0, 0.6); // Origin sits directly on the cab floor surface (y = 1.0)
+          scaleGroup.visible = false;
+          parentCab.add(scaleGroup);
+
+          const rig = buildHorrorCreatureRig(scaleGroup);
+          const rootGroup = rig.rootGroup;
+          const bodyPivot = rig.bodyPivot;
+          const pelvisMesh = rig.pelvisMesh;
+          const chestGroup = rig.chestGroup;
+          const neckGroup = rig.neckGroup;
+          const headGroup = rig.headGroup;
+          const hairChains = rig.hairChains;
+          const limbs = rig.limbs;
+
+          const cV1 = new THREE.Vector3();
+          const cV2 = new THREE.Vector3();
+          const cV3 = new THREE.Vector3();
+          const cRootLocal = new THREE.Vector3();
+          const cTarget = new THREE.Vector3();
+          const cPole = new THREE.Vector3();
+          const cJoint = new THREE.Vector3();
+          const cMat = new THREE.Matrix4();
+          const cQuat = new THREE.Quaternion();
+          const cQuat2 = new THREE.Quaternion();
+          const cXAxis = new THREE.Vector3(1, 0, 0);
+          const cUp = new THREE.Vector3(0, 1, 0);
+          const cWorldDown = new THREE.Vector3(0, -1, 0);
+          const cLocalDown = new THREE.Vector3(0, -1, 0);
+          const cStart = new THREE.Vector3();
+          const cEnd = new THREE.Vector3();
+          const cMid = new THREE.Vector3();
+          const cDir = new THREE.Vector3();
+          const cDelta = new THREE.Vector3();
+          const cHairBias = new THREE.Vector3();
+          const cHeadPos = new THREE.Vector3();
+          const cChestPos = new THREE.Vector3();
+          const cPelvisPos = new THREE.Vector3();
+          const cFloorWorld = new THREE.Vector3();
+          const cLocalChest = new THREE.Vector3(0, 0.1, 1.9);
+
+          function alignLocalBone(mesh, fromPos, toPos, poleHint) {
+            cV1.subVectors(toPos, fromPos);
+            const len = cV1.length();
+            if (len < 1e-4) return;
+            cV1.divideScalar(len);
+            cV2.crossVectors(cV1, poleHint);
+            if (cV2.lengthSq() < 1e-5) {
+              cV2.crossVectors(cV1, cXAxis);
+              if (cV2.lengthSq() < 1e-5) cV2.set(0, 0, 1);
+            }
+            cV2.normalize();
+            cV3.crossVectors(cV2, cV1).normalize();
+            cMat.makeBasis(cV2, cV1, cV3);
+            mesh.position.copy(fromPos);
+            mesh.quaternion.setFromRotationMatrix(cMat);
+          }
+
+          function solveLocalIK(rootPos, targetPos, poleDir, L1, L2, outJoint) {
+            cV1.subVectors(targetPos, rootPos);
+            const rawDist = cV1.length();
+            if (rawDist < 1e-4) {
+              outJoint.copy(rootPos).addScaledVector(poleDir, L1);
+              return;
+            }
+            cV1.divideScalar(rawDist);
+            const d = clamp(rawDist, Math.abs(L1 - L2) + 0.08, L1 + L2 - 0.06);
+            const cosA = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+            const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+            cV2.copy(poleDir).addScaledVector(cV1, -poleDir.dot(cV1));
+            if (cV2.lengthSq() < 1e-5) {
+              cV2.crossVectors(cV1, cXAxis);
+              if (cV2.lengthSq() < 1e-5) cV2.set(0, 0, 1);
+            }
+            cV2.normalize();
+
+            outJoint.copy(rootPos)
+              .addScaledVector(cV1, L1 * cosA)
+              .addScaledVector(cV2, L1 * sinA);
+          }
+
+          function setVisible(vis) {
+            scaleGroup.visible = vis;
+          }
+
+          function stepProgress(r, start, end) {
+            const u = clamp((r - start) / (end - start), 0, 1);
+            return {
+              u: u,
+              plant: smoothstep(0.0, 1.0, u),
+              lift: Math.pow(Math.sin(u * Math.PI), 1.35)
+            };
+          }
+
+          function update(dt, tSec, riseT, squashY) {
+            if (!scaleGroup.visible) return;
+
+            const r = clamp(riseT, 0, 1);
+
+            // Distinct terrifying limb-by-limb (pata por pata) rise sequence:
+            // 1) Front-right arm lifts & plants -> 2) Front-left arm lifts & pushes chest up ->
+            // 3) Back-right leg lifts & plants -> 4) Back-left leg lifts & finishes spider stance
+            const armR = stepProgress(r, 0.00, 0.24);
+            const armL = stepProgress(r, 0.24, 0.48);
+            const legR = stepProgress(r, 0.48, 0.73);
+            const legL = stepProgress(r, 0.73, 0.98);
+
+            const frontRise = armR.plant * 0.36 + armL.plant * 0.64;
+            const hindRise = legR.plant * 0.44 + legL.plant * 0.56;
+            const headLift = smoothstep(0.16, 0.78, r);
+
+            const breath = Math.sin(tSec * (r < 0.05 ? 2.8 : 2.1)) * (r < 0.05 ? 0.06 : 0.16);
+            // Subtle, deliberate weight-shift leaning away from whichever limb is currently peeling off the floor
+            const weightShiftX =
+              (-armR.lift * 0.65 + armL.lift * 0.65 - legR.lift * 0.55 + legL.lift * 0.55) +
+              Math.sin(tSec * 0.85) * 0.16 * hindRise;
+
+            // Vertical inertial compression (squash-and-stretch) anchored at the cab floor
+            const sy = clamp(squashY, 0.52, 1.15);
+            const sxz = 1.0 + (1.0 - sy) * 0.36;
+            scaleGroup.scale.set(sxz, sy, sxz);
+
+            // Quadrupedal body height rises in distinct creepy increments as each limb plants down
+            const bodyY =
+              1.85 +
+              armR.plant * 0.75 +
+              armL.plant * 1.40 +
+              legR.plant * 1.20 +
+              legL.plant * 1.25 +
+              breath;
+            const bodyZ = lerp(0.85, -0.35, hindRise);
+            rootGroup.position.set(weightShiftX, bodyY, bodyZ);
+
+            // Always horizontal/quadrupedal! Body tilts organically with each individual limb heave (zero shaking)
+            const frontRearDiff = frontRise - hindRise;
+            const limbRoll =
+              (armR.lift * 0.14 - armL.lift * 0.14) +
+              (legR.lift * 0.12 - legL.lift * 0.12) +
+              (armR.plant - armL.plant) * 0.08 +
+              (legR.plant - legL.plant) * 0.07;
+
+            rootGroup.rotation.set(
+              lerp(0.10, 0.15, hindRise) - frontRearDiff * 0.26,
+              0.0,
+              limbRoll
+            );
+
+            bodyPivot.rotation.set(
+              lerp(0.06, 0.14, hindRise),
+              0.0,
+              0.0
+            );
+            chestGroup.rotation.set(
+              lerp(0.12, -0.18, frontRise) + Math.sin(tSec * 2.1) * 0.02,
+              0.0,
+              0.0
+            );
+
+            // Completely steady, unnerving head lift with zero shaking or twitching: stares dead ahead (+Z)
+            neckGroup.rotation.set(
+              lerp(0.48, -0.22, headLift),
+              0.0,
+              lerp(0.06, 0.18, headLift)
+            );
+
+            // Update matrices so shoulder/hip local roots map cleanly into scaleGroup space
+            scaleGroup.updateMatrixWorld(true);
+
+            // ALL 4 limbs lift one by one off the grate, arch high like a spider, and plant firmly down
+            for (let i = 0; i < limbs.length; i++) {
+              const lb = limbs[i];
+              const sp = lb.spec;
+              const attachNode = sp.isArm ? chestGroup : bodyPivot;
+
+              cRootLocal.copy(sp.localRoot);
+              attachNode.localToWorld(cRootLocal);
+              scaleGroup.worldToLocal(cRootLocal);
+
+              if (sp.isArm) {
+                const st = sp.side > 0 ? armR : armL;
+                const handX = sp.side * lerp(8.5, 5.4, st.plant) + sp.side * st.lift * 0.55;
+                const handZ = lerp(6.3, 4.2, st.plant) + (sp.side > 0 ? 0.25 : -0.15);
+                const handY = 0.14 + st.lift * 3.85;
+                cTarget.set(handX, handY, handZ);
+                // High outward spider-elbow pole vector spikes up dramatically while lifting the limb
+                cPole.set(
+                  sp.side * lerp(1.30, 1.05, st.plant),
+                  lerp(0.95, 1.80, st.plant) + st.lift * 0.85,
+                  -0.28
+                ).normalize();
+              } else {
+                const st = sp.side > 0 ? legR : legL;
+                const footX = sp.side * lerp(9.1, 6.1, st.plant) + sp.side * st.lift * 0.55;
+                const footZ = lerp(-6.1, -4.1, st.plant) + (sp.side < 0 ? -0.25 : 0.20);
+                const footY = 0.14 + st.lift * 4.45;
+                cTarget.set(footX, footY, footZ);
+                // High outward arachnid-knee pole vector spikes up dramatically while lifting the leg
+                cPole.set(
+                  sp.side * lerp(1.40, 1.15, st.plant),
+                  lerp(1.05, 2.05, st.plant) + st.lift * 0.95,
+                  0.36
+                ).normalize();
+              }
+
+              solveLocalIK(cRootLocal, cTarget, cPole, sp.L1, sp.L2, cJoint);
+              alignLocalBone(lb.upper, cRootLocal, cJoint, cPole);
+              alignLocalBone(lb.lower, cJoint, cTarget, cPole);
+
+              // Keep hands and feet aligned naturally (slightly curled downward while dangling in mid-air)
+              cV1.subVectors(cTarget, cJoint);
+              cV1.y = 0;
+              if (cV1.lengthSq() < 1e-4) cV1.set(0, 0, 1);
+              cV1.normalize();
+              cV2.crossVectors(cUp, cV1).normalize();
+              cV3.crossVectors(cV2, cUp).normalize();
+              cMat.makeBasis(cV2, cUp, cV3);
+              lb.hand.position.copy(cTarget);
+              lb.hand.quaternion.setFromRotationMatrix(cMat);
+            }
+
+            // Hang & pool segmented voxel hair over face, shoulders & cab floor without clipping through the grate
+            scaleGroup.updateMatrixWorld(true);
+            headGroup.getWorldPosition(cHeadPos);
+            cChestPos.copy(cLocalChest);
+            chestGroup.localToWorld(cChestPos);
+            pelvisMesh.getWorldPosition(cPelvisPos);
+            scaleGroup.getWorldPosition(cFloorWorld);
+            const minHairWorldY = cFloorWorld.y + 0.35;
+
+            const colliders = [
+              { pos: cHeadPos,   rad: 1.85, skipRoot: true },
+              { pos: cChestPos,  rad: 2.35, skipRoot: false },
+              { pos: cPelvisPos, rad: 2.45, skipRoot: false }
+            ];
+
+            for (let i = 0; i < hairChains.length; i++) {
+              const chain = hairChains[i];
+              for (let s = 0; s < chain.nodes.length; s++) {
+                const node = chain.nodes[s];
+                node.getWorldPosition(cStart);
+
+                const segRatio = s / Math.max(chain.nodes.length - 1, 1);
+                const wave = Math.sin(tSec * 2.1 + chain.phase - s * 0.85) * (0.08 + segRatio * 0.14);
+
+                cHairBias.set(
+                  chain.side * (0.34 + (1.0 - headLift) * 0.25) + wave,
+                  0,
+                  (chain.mode === 'hang' ? 0.28 : -0.32) + Math.cos(tSec * 1.6 + chain.phase) * 0.08
+                );
+                cDir.copy(cWorldDown)
+                  .multiplyScalar(0.95 + segRatio * 0.25)
+                  .add(cHairBias)
+                  .normalize();
+
+                cEnd.copy(cStart).addScaledVector(cDir, chain.segStep);
+                cMid.copy(cStart).addScaledVector(cDir, chain.segStep * 0.55);
+
+                let collided = false;
+                for (let c = 0; c < colliders.length; c++) {
+                  const col = colliders[c];
+                  if (col.skipRoot && s === 0) continue;
+                  const pts = [cMid, cEnd];
+                  for (let p = 0; p < 2; p++) {
+                    const pt = pts[p];
+                    cDelta.subVectors(pt, col.pos);
+                    const dist = cDelta.length();
+                    if (dist < col.rad) {
+                      collided = true;
+                      if (dist < 1e-3) cDelta.set(0, 1, 0);
+                      else cDelta.divideScalar(dist);
+                      pt.copy(col.pos).addScaledVector(cDelta, col.rad + 0.10);
+                    }
+                  }
+                }
+
+                // Prevent hair strands from clipping below the cab floor when the creature is collapsed flat
+                if (cEnd.y < minHairWorldY) {
+                  collided = true;
+                  cEnd.y = minHairWorldY;
+                }
+
+                if (collided) {
+                  cDir.subVectors(cEnd, cStart);
+                  if (cDir.lengthSq() < 1e-5) cDir.copy(cWorldDown);
+                  else cDir.normalize();
+                }
+
+                node.parent.getWorldQuaternion(cQuat);
+                cQuat.invert();
+                cDir.applyQuaternion(cQuat).normalize();
+
+                const dot = cLocalDown.dot(cDir);
+                if (dot < -0.999) {
+                  cQuat2.setFromAxisAngle(cXAxis, Math.PI);
+                } else {
+                  cQuat2.setFromUnitVectors(cLocalDown, cDir);
+                }
+                const followRate = clamp(dt * (collided ? 22.0 : 12.0), 0.2, 1.0);
+                node.quaternion.slerp(cQuat2, followRate);
+                node.updateMatrixWorld(false);
+              }
+            }
+          }
+
+          return {
+            setVisible: setVisible,
+            update: update
+          };
+        }
+
+        const cabCreature = createCabCreature(cabGroup);
+
+        // 2) Two Brushed-Metal Sliding Elevator Doors (19 wide x 26 tall each)
+        function buildDoorLeaf(isLeft) {
+          const cells = [];
+          const xStart = isLeft ? -19 : 0;
+          const xEnd = isLeft ? -1 : 18;
+          const meetX = isLeft ? -1 : 0;
+          const outerX = isLeft ? -19 : 18;
+
+          for (let y = 0; y < 26; y++) {
+            for (let x = xStart; x <= xEnd; x++) {
+              const isEdge = (x === meetX || x === outerX || y === 0 || y === 25);
+              const isRubber = (x === meetX);
+              const isPanelSeam = (Math.abs(x - meetX) === 9 || y === 12);
+              const isWindowFrame = (Math.abs(x - meetX) >= 3 && Math.abs(x - meetX) <= 5 && y >= 15 && y <= 21);
+              const isWindowGlass = (Math.abs(x - meetX) === 4 && y >= 16 && y <= 20);
+
+              let c;
+              if (isRubber) {
+                c = [22, 24, 26];
+              } else if (isWindowGlass) {
+                c = [30, 42, 48];
+              } else if (isWindowFrame) {
+                c = brushedSteelColor(x, y, 0, 32);
+              } else if (isEdge || isPanelSeam) {
+                c = brushedSteelColor(x, y, 0, 20);
+              } else {
+                c = brushedSteelColor(x, y, 0, 0);
+              }
+              cells.push([x, y, 0, c[0], c[1], c[2]]);
+            }
+          }
+
+          return buildVoxelPartMesh(cells, 0.0, 0.0, 0.5, 1.0, { roughness: 0.42, metalness: 0.62 });
+        }
+
+        const leftDoor = buildDoorLeaf(true);
+        leftDoor.position.set(ELEV_CX, ELEV_FLOOR_Y, DOOR_Z);
+        elevatorRoot.add(leftDoor);
+
+        const rightDoor = buildDoorLeaf(false);
+        rightDoor.position.set(ELEV_CX, ELEV_FLOOR_Y, DOOR_Z);
+        elevatorRoot.add(rightDoor);
+
+        // 3) Hanging Elevator Shaft Cables (dynamic hoist ropes + loose swaying cables)
+        const tautCableMat = new THREE.MeshStandardMaterial({
+          color: 0x262c31,
+          roughness: 0.65,
+          metalness: 0.55
+        });
+        const looseCableMat = new THREE.MeshStandardMaterial({
+          color: 0x1d2227,
+          roughness: 0.72,
+          metalness: 0.45
+        });
+
+        // Hoist ropes dynamically anchored from top of shaft (y = 122) down to the cab pulley sheave
+        const hoistRopes = [];
+        const hoistXs = [-2.2, -0.75, 0.75, 2.2];
+        for (let i = 0; i < hoistXs.length; i++) {
+          const ropeGeo = new THREE.BoxGeometry(0.32, 1.0, 0.32);
+          const rope = new THREE.Mesh(ropeGeo, tautCableMat);
+          rope.position.set(ELEV_CX + hoistXs[i], 104, CAB_CENTER_Z);
+          elevatorRoot.add(rope);
+          hoistRopes.push(rope);
+        }
+
+        // Loose snapped & dangling cables strictly OUTSIDE the cab footprint (cab is x=[-137,-94], z=[-147,-124])
+        // Back-shaft cables sit at z = -148.8..-150.6 (visible when shaft is empty, fully hidden behind cab back wall once it lands)
+        // Side-shaft cables sit in the outer guide-rail gaps (x = -139.5 and x = -91.6)
+        const swayCables = [];
+        const hangingSpecs = [
+          { x: ELEV_CX - 18.2, yTop: 115, z: -149.4, len: 158, thick: 0.40, ampZ: 0.018, ampX: 0.004, spd: 0.55, phase: 0.4 },
+          { x: ELEV_CX - 11.4, yTop: 115, z: -150.2, len: 176, thick: 0.44, ampZ: 0.024, ampX: 0.004, spd: 0.44, phase: 1.7 },
+          { x: ELEV_CX - 3.6,  yTop: 115, z: -149.0, len: 146, thick: 0.38, ampZ: 0.022, ampX: 0.004, spd: 0.62, phase: 2.9 },
+          { x: ELEV_CX + 4.2,  yTop: 115, z: -149.8, len: 168, thick: 0.42, ampZ: 0.020, ampX: 0.004, spd: 0.51, phase: 1.1 },
+          { x: ELEV_CX + 11.8, yTop: 115, z: -149.2, len: 182, thick: 0.45, ampZ: 0.022, ampX: 0.004, spd: 0.48, phase: 4.1 },
+          { x: ELEV_CX + 18.0, yTop: 115, z: -150.4, len: 160, thick: 0.38, ampZ: 0.019, ampX: 0.004, spd: 0.58, phase: 5.2 },
+          { x: -139.4,         yTop: 115, z: -131.5, len: 166, thick: 0.38, ampZ: 0.004, ampX: 0.018, spd: 0.43, phase: 0.9 },
+          { x: -91.6,          yTop: 115, z: -132.5, len: 170, thick: 0.38, ampZ: 0.004, ampX: 0.018, spd: 0.47, phase: 3.3 }
+        ];
+
+        for (let i = 0; i < hangingSpecs.length; i++) {
+          const hs = hangingSpecs[i];
+          const pivot = new THREE.Group();
+          pivot.position.set(hs.x, hs.yTop, hs.z);
+          const geo = new THREE.BoxGeometry(hs.thick, hs.len, hs.thick);
+          geo.translate(0, -hs.len * 0.5, 0);
+          const mesh = new THREE.Mesh(geo, looseCableMat);
+          pivot.add(mesh);
+          elevatorRoot.add(pivot);
+          swayCables.push({
+            pivot: pivot,
+            ampZ: hs.ampZ,
+            ampX: hs.ampX,
+            spd: hs.spd,
+            phase: hs.phase
+          });
+        }
+
+        // 4) Deep Dark Shaft Mist Clouds filling the elevator abyss & behind the cab
+        const shaftCanvas = document.createElement('canvas');
+        shaftCanvas.width = 128;
+        shaftCanvas.height = 128;
+        const sCtx = shaftCanvas.getContext('2d');
+        const sGrad = sCtx.createRadialGradient(64, 64, 4, 64, 64, 64);
+        sGrad.addColorStop(0.0, 'rgba(14, 19, 24, 0.78)');
+        sGrad.addColorStop(0.45, 'rgba(18, 25, 31, 0.46)');
+        sGrad.addColorStop(0.80, 'rgba(12, 16, 20, 0.16)');
+        sGrad.addColorStop(1.0, 'rgba(10, 14, 18, 0.0)');
+        sCtx.fillStyle = sGrad;
+        sCtx.fillRect(0, 0, 128, 128);
+
+        const shaftFogTex = new THREE.CanvasTexture(shaftCanvas);
+        const shaftMistSprites = [];
+        for (let i = 0; i < 18; i++) {
+          const mat = new THREE.SpriteMaterial({
+            map: shaftFogTex,
+            transparent: true,
+            opacity: 0.55 + hash3(i, 7, 13) * 0.30,
+            depthWrite: false
+          });
+          const sp = new THREE.Sprite(mat);
+          const isUpper = (i >= 12 && i < 15);
+          const isBackMid = (i >= 15);
+          const bx = ELEV_CX + lerp(-18, 18, hash3(i, 1, 5));
+          const by = isUpper
+            ? lerp(96, 112, hash3(i, 2, 9))
+            : (isBackMid
+              ? lerp(64, 86, hash3(i, 2, 19))
+              : lerp(-78, 55, hash3(i, 3, 11)));
+          const bz = isBackMid
+            ? lerp(-150.5, -148.5, hash3(i, 4, 21))
+            : lerp(-148, -126, hash3(i, 4, 15));
+          const sc = isBackMid
+            ? lerp(28, 44, hash3(i, 6, 23))
+            : lerp(34, 62, hash3(i, 6, 17));
+          sp.position.set(bx, by, bz);
+          sp.scale.set(sc * 1.15, sc * 0.9, 1);
+          sp.userData = {
+            baseX: bx,
+            baseY: by,
+            ampX: 2.2 + hash3(i, 8, 19) * 3.5,
+            ampY: 1.5 + hash3(i, 10, 21) * 3.0,
+            speed: 0.22 + hash3(i, 12, 23) * 0.24,
+            phase: hash3(i, 14, 25) * Math.PI * 2
+          };
+          elevatorRoot.add(sp);
+          shaftMistSprites.push(sp);
+        }
+
+        // 5) Door Glitch, Sudden Full Open, Cab Drop & Impact Squash-and-Stretch Controller
+        const MAX_SLIDE = 18.2; // Clears the entire 37-wide rectangular portal when fully open
+        const CYCLE_LEN = 6.4;
+        let glitchClock = 0.0;
+        let elevMode = 'idle'; // 'idle' | 'cinematic' | 'post_cinematic'
+
+        function computeIdleGlitchDoorOpen(tSec) {
+          const phase = ((tSec % CYCLE_LEN) + CYCLE_LEN) % CYCLE_LEN;
+          let openFrac = 0.0;
+          let straining = 0.0;
+          let slamImpulse = 0.0;
+
+          if (phase < 1.35) {
+            openFrac = 0.0;
+          } else if (phase < 2.25) {
+            const u = smoothstep(1.35, 2.25, phase);
+            openFrac = u * 0.29 + Math.sin(phase * 42.0) * 0.008 * u;
+            straining = 0.45 * u;
+          } else if (phase < 3.35) {
+            const jitter = Math.sin(phase * 48.0) * 0.014 + Math.sin(phase * 19.0) * 0.022;
+            openFrac = 0.28 + jitter;
+            straining = 1.0;
+          } else if (phase < 3.78) {
+            const u = smoothstep(3.35, 3.78, phase);
+            openFrac = lerp(0.28, 0.39, u) + Math.sin(phase * 56.0) * 0.010;
+            straining = 0.85;
+          } else if (phase < 4.14) {
+            const u = clamp((phase - 3.78) / 0.36, 0, 1);
+            openFrac = 0.39 * (1.0 - u * u);
+          } else if (phase < 4.58) {
+            const u = (phase - 4.14) / 0.44;
+            const decay = Math.exp(-u * 6.5);
+            openFrac = Math.abs(Math.sin(u * Math.PI * 2.2)) * 0.032 * decay;
+            slamImpulse = decay;
+          } else if (phase < 5.05) {
+            const u = Math.sin(clamp((phase - 4.58) / 0.47, 0, 1) * Math.PI);
+            openFrac = u * 0.11 + Math.sin(phase * 44.0) * 0.006 * u;
+            straining = 0.55 * u;
+          } else if (phase < 5.32) {
+            const u = (phase - 5.05) / 0.27;
+            slamImpulse = Math.exp(-u * 7.0) * 0.45;
+            openFrac = 0.0;
+          } else {
+            openFrac = 0.0;
+          }
+
+          return {
+            openFrac: clamp(openFrac, 0, 0.5),
+            straining: straining,
+            slamImpulse: slamImpulse
+          };
+        }
+
+        function computeCinematicDoors(t) {
+          if (t < GLITCH_START_T) {
+            return { openFrac: 0.0, straining: 0.0, slamImpulse: 0.0 };
+          }
+          if (t < 20.05) {
+            // Glitch attempt: doors grind partway ajar
+            const u = smoothstep(GLITCH_START_T, 20.05, t);
+            return {
+              openFrac: u * 0.26 + Math.sin(t * 46.0) * 0.009 * u,
+              straining: 0.6 * u,
+              slamImpulse: 0.0
+            };
+          }
+          if (t < 20.78) {
+            // Jammed shuddering mid-crack
+            const jitter = Math.sin(t * 52.0) * 0.015 + Math.sin(t * 21.0) * 0.020;
+            return { openFrac: 0.25 + jitter, straining: 1.0, slamImpulse: 0.0 };
+          }
+          if (t < 21.14) {
+            // Slam shut again
+            const u = clamp((t - 20.78) / 0.36, 0, 1);
+            return { openFrac: 0.25 * (1.0 - u * u), straining: 0.2, slamImpulse: 0.0 };
+          }
+          if (t < FULL_OPEN_START_T) {
+            // Brief recoil bounce before sudden full open
+            const u = (t - 21.14) / (FULL_OPEN_START_T - 21.14);
+            const decay = Math.exp(-u * 6.5);
+            return {
+              openFrac: Math.abs(Math.sin(u * Math.PI * 2.0)) * 0.028 * decay,
+              straining: 0.0,
+              slamImpulse: decay * 0.65
+            };
+          }
+          if (t < FULL_OPEN_END_T) {
+            // Suddenly jerk WIDE OPEN revealing the empty foggy shaft!
+            const u = clamp((t - FULL_OPEN_START_T) / (FULL_OPEN_END_T - FULL_OPEN_START_T), 0, 1);
+            const easeOutBack = 1.0 - Math.pow(1.0 - u, 3.0);
+            return {
+              openFrac: clamp(easeOutBack, 0, 1),
+              straining: 0.55 * (1.0 - u),
+              slamImpulse: 0.0
+            };
+          }
+          // Remain wide open with a tiny impact rattle right when the cab slams into place
+          let rattle = 0.0;
+          if (t >= CAB_IMPACT_T && t < CAB_IMPACT_T + 0.5) {
+            const it = t - CAB_IMPACT_T;
+            rattle = -Math.abs(Math.sin(it * 36.0)) * 0.025 * Math.exp(-it * 7.5);
+          }
+          return { openFrac: clamp(1.0 + rattle, 0, 1), straining: 0.0, slamImpulse: 0.0 };
+        }
+
+        function updateHoistRopes() {
+          const topY = 122.0;
+          const roofY = cabGroup.position.y + 33.0 * cabGroup.scale.y;
+          const len = Math.max(0.5, topY - roofY);
+          for (let i = 0; i < hoistRopes.length; i++) {
+            hoistRopes[i].visible = cabGroup.visible && roofY < topY;
+            hoistRopes[i].scale.y = len;
+            hoistRopes[i].position.y = roofY + len * 0.5;
+          }
+        }
+
+        function startCinematic() {
+          elevMode = 'cinematic';
+          cabGroup.visible = false;
+          cabGroup.position.y = CAB_DROP_START_Y;
+          cabGroup.scale.set(1, 1, 1);
+          cabCreature.setVisible(false);
+        }
+
+        function stopCinematic(completed) {
+          if (completed) {
+            elevMode = 'post_cinematic';
+            cabGroup.visible = true;
+            cabGroup.position.y = ELEV_FLOOR_Y;
+            cabGroup.scale.set(1, 1, 1);
+            cabCreature.setVisible(true);
+          } else {
+            elevMode = 'idle';
+            cabGroup.visible = true;
+            cabGroup.position.y = ELEV_FLOOR_Y;
+            cabGroup.scale.set(1, 1, 1);
+            cabCreature.setVisible(false);
+          }
+        }
+
+        function resetToIdle() {
+          elevMode = 'idle';
+          glitchClock = 0.0;
+          cabGroup.visible = true;
+          cabGroup.position.y = ELEV_FLOOR_Y;
+          cabGroup.scale.set(1, 1, 1);
+          cabCreature.setVisible(false);
+        }
+
+        function getCameraShake(cineTime, outVec) {
+          outVec.set(0, 0, 0);
+          if (elevMode !== 'cinematic') return;
+          const sinceImpact = cineTime - CAB_IMPACT_T;
+          if (sinceImpact < 0.0 || sinceImpact > 0.72) return;
+          const env = Math.exp(-sinceImpact * 7.2);
+          outVec.set(
+            Math.sin(sinceImpact * 47.0) * 0.42 * env,
+            -Math.cos(sinceImpact * 39.0) * 0.88 * env,
+            Math.sin(sinceImpact * 31.0) * 0.24 * env
+          );
+        }
+
+        function update(dt, tSec, cineTime) {
+          let doorState;
+
+          if (elevMode === 'cinematic') {
+            const t = cineTime || 0;
+            doorState = computeCinematicDoors(t);
+
+            if (t < CAB_DROP_START_T) {
+              // Empty shaft: cab waits high above, invisible until drop begins
+              cabGroup.visible = false;
+              cabGroup.position.y = CAB_DROP_START_Y;
+              cabGroup.scale.set(1, 1, 1);
+              cabCreature.setVisible(false);
+            } else if (t < CAB_IMPACT_T) {
+              // Rapid plummet down the shaft
+              cabGroup.visible = true;
+              cabCreature.setVisible(true);
+              const u = clamp((t - CAB_DROP_START_T) / (CAB_IMPACT_T - CAB_DROP_START_T), 0, 1);
+              const dropEase = u * u;
+              cabGroup.position.y = lerp(CAB_DROP_START_Y, ELEV_FLOOR_Y, dropEase);
+              // Slight vertical stretch while falling fast
+              cabGroup.scale.set(0.985, 1.03, 0.985);
+              cabCreature.update(dt, tSec, 0.0, 0.82);
+            } else {
+              // Jammed dead at Floor 4 with squash-and-stretch impact, then creature slowly rises
+              cabGroup.visible = true;
+              cabCreature.setVisible(true);
+              const sinceImpact = t - CAB_IMPACT_T;
+
+              // Brief damped cab vertical squash-and-stretch on impact
+              let cabSy = 1.0;
+              let impactTremor = 0.0;
+              if (sinceImpact < 0.95) {
+                const env = Math.exp(-sinceImpact * 6.5);
+                cabSy = 1.0 - Math.sin(sinceImpact * 22.0 + 0.35) * 0.22 * env;
+                impactTremor = Math.sin(sinceImpact * 54.0) * 0.35 * Math.exp(-sinceImpact * 10.5);
+              }
+              const cabSxz = 1.0 + (1.0 - cabSy) * 0.32;
+              cabGroup.scale.set(cabSxz, cabSy, cabSxz);
+              cabGroup.position.y = ELEV_FLOOR_Y + impactTremor;
+
+              // Creature inertial vertical compression: stays deeply flattened after impact, then slowly decompresses
+              let creatureSy = 1.0;
+              if (sinceImpact < 1.55) {
+                const impactSnap = Math.sin(clamp(sinceImpact / 0.14, 0, 1) * Math.PI * 0.5);
+                const settleOut = 1.0 - smoothstep(0.45, 1.55, sinceImpact);
+                const impactBounce = Math.sin(sinceImpact * 18.0) * 0.05 * Math.exp(-sinceImpact * 4.5);
+                creatureSy = 1.0 - (0.38 * impactSnap * settleOut - impactBounce);
+              }
+              const riseT = clamp((t - CREATURE_RISE_START_T) / (CREATURE_RISE_END_T - CREATURE_RISE_START_T), 0, 1);
+              cabCreature.update(dt, tSec, riseT, creatureSy);
+            }
+
+            // Dramatic fluorescent flicker bursts when cab jams into place
+            const impactFlicker = (t >= CAB_IMPACT_T && t < CAB_IMPACT_T + 1.1)
+              ? (Math.sin(t * 62.0) > 0.25 ? 0.35 : 1.35)
+              : 1.0;
+            const baseFlicker = Math.sin(tSec * 29.0) * Math.cos(tSec * 13.4);
+            const strainDrop = doorState.straining > 0.2 && baseFlicker > 0.35 ? 0.40 : 1.0;
+            cabLight.intensity = (2.15 + Math.sin(tSec * 6.4) * 0.20) * impactFlicker * strainDrop;
+            cabFrontFill.intensity = 1.05 * impactFlicker;
+            elevIndicatorLight.intensity = 0.85 + Math.sin(tSec * 3.1) * 0.08 - doorState.straining * 0.18;
+          } else if (elevMode === 'post_cinematic') {
+            // Stay wide open with cab jammed at Floor 4 and creature standing ominously inside
+            doorState = { openFrac: 1.0, straining: 0.0, slamImpulse: 0.0 };
+            cabGroup.visible = true;
+            cabGroup.scale.set(1, 1, 1);
+            cabGroup.position.y = ELEV_FLOOR_Y + Math.sin(tSec * 1.4) * 0.03;
+            cabCreature.setVisible(true);
+            cabCreature.update(dt, tSec, 1.0, 1.0);
+            cabLight.intensity = 2.05 + Math.sin(tSec * 5.8) * 0.22;
+            cabFrontFill.intensity = 1.0;
+            elevIndicatorLight.intensity = 0.88 + Math.sin(tSec * 3.1) * 0.08;
+          } else {
+            // Free exploration before cinematic: classic glitching door loop
+            glitchClock += dt;
+            doorState = computeIdleGlitchDoorOpen(glitchClock);
+            cabGroup.visible = true;
+            cabGroup.scale.set(1, 1, 1);
+            cabCreature.setVisible(false);
+            const cabTremor = doorState.slamImpulse * Math.sin(tSec * 48.0) * 0.14 + Math.sin(tSec * 1.4) * 0.04;
+            cabGroup.position.y = ELEV_FLOOR_Y + cabTremor;
+
+            const baseFlicker = Math.sin(tSec * 29.0) * Math.cos(tSec * 13.4);
+            const strainDrop = doorState.straining > 0.2 && baseFlicker > 0.35 ? 0.35 : 1.0;
+            cabLight.intensity = (1.85 + Math.sin(tSec * 6.4) * 0.22 + doorState.straining * 0.55) * strainDrop;
+            cabFrontFill.intensity = 0.85;
+            elevIndicatorLight.intensity = 0.85 + Math.sin(tSec * 3.1) * 0.08 - doorState.straining * 0.18;
+          }
+
+          const slide = doorState.openFrac * MAX_SLIDE;
+          leftDoor.position.x = ELEV_CX - slide;
+          rightDoor.position.x = ELEV_CX + slide;
+
+          updateHoistRopes();
+
+          // Gentle draft sway on loose shaft cables (restricted so they never cross into the cab walls)
+          const cableBoost = (elevMode === 'cinematic' && cineTime >= CAB_IMPACT_T && cineTime < CAB_IMPACT_T + 2.4)
+            ? (1.0 + Math.exp(-(cineTime - CAB_IMPACT_T) * 1.6) * 2.0)
+            : 1.0;
+          for (let i = 0; i < swayCables.length; i++) {
+            const sc = swayCables[i];
+            sc.pivot.rotation.z = Math.sin(tSec * sc.spd + sc.phase) * sc.ampZ * cableBoost;
+            sc.pivot.rotation.x = Math.cos(tSec * sc.spd * 0.78 + sc.phase * 1.3) * sc.ampX * cableBoost;
+          }
+
+          // Slow drifting dark fog clouds inside the shaft
+          for (let i = 0; i < shaftMistSprites.length; i++) {
+            const sp = shaftMistSprites[i];
+            const d = sp.userData;
+            sp.position.x = d.baseX + Math.sin(tSec * d.speed + d.phase) * d.ampX;
+            sp.position.y = d.baseY + Math.cos(tSec * d.speed * 0.7 + d.phase) * d.ampY;
+          }
+        }
+
+        return {
+          update: update,
+          startCinematic: startCinematic,
+          stopCinematic: stopCinematic,
+          resetToIdle: resetToIdle,
+          getCameraShake: getCameraShake
+        };
       }
 
       // =========================================================================
@@ -2533,15 +4259,20 @@
           hallLight4.position.set(13.5, 92, -13);
           scene.add(hallLight4);
 
-          // Dim continuous-hallway ceiling lights along left & right wings so closed room doors read through the glass
+          // Dim continuous-hallway ceiling lights along left & right wings & the upper perpendicular elevator hall
           const winHallLights = [
-            { pos: [-72, 32, -13], col: 0xb6b092, int: 1.55, dist: 96 },
-            { pos: [ 62, 32, -13], col: 0xc9a878, int: 1.55, dist: 96 },
-            { pos: [-72, 92, -13], col: 0x94b2bc, int: 1.45, dist: 96 },
-            { pos: [ 62, 92, -13], col: 0x98baa8, int: 1.50, dist: 96 },
-            { pos: [-62, -28, -13], col: 0x8ca0a4, int: 1.10, dist: 86 },
-            { pos: [  0, -28, -13], col: 0x9ca49a, int: 1.05, dist: 80 },
-            { pos: [ 62, -28, -13], col: 0xae9c82, int: 1.10, dist: 86 }
+            { pos: [-72, 32, -13],   col: 0xb6b092, int: 1.55, dist: 96 },
+            { pos: [ 62, 32, -13],   col: 0xc9a878, int: 1.55, dist: 96 },
+            { pos: [-38, 92, -13],   col: 0x98baa8, int: 1.45, dist: 86 },
+            { pos: [-84, 92, -13],   col: 0x94b6b8, int: 1.50, dist: 88 },
+            { pos: [-115.5, 91, -48], col: 0x8eb4aa, int: 1.35, dist: 74 },
+            { pos: [-115.5, 91, -78], col: 0x88aeb0, int: 1.25, dist: 74 },
+            { pos: [-115.5, 91, -108], col: 0x9ab09e, int: 1.35, dist: 72 },
+            { pos: [-115.5, 46, -136], col: 0x4b6472, int: 0.75, dist: 84 },
+            { pos: [ 62, 92, -13],   col: 0x98baa8, int: 1.50, dist: 96 },
+            { pos: [-62, -28, -13],  col: 0x8ca0a4, int: 1.10, dist: 86 },
+            { pos: [  0, -28, -13],  col: 0x9ca49a, int: 1.05, dist: 80 },
+            { pos: [ 62, -28, -13],  col: 0xae9c82, int: 1.10, dist: 86 }
           ];
           for (let i = 0; i < winHallLights.length; i++) {
             const wl = winHallLights[i];
@@ -2562,6 +4293,7 @@
           const mistSprites = buildMistLayer(scene);
           const creature = createCageCrawler(scene);
           const stairPerson = createStairPerson(scene);
+          const elevatorSystem = createElevatorSystem(scene);
 
           // =====================================================================
           // 9. CAMERA NAVIGATION CONTROLLER (Orbit, Pan, Zoom, WASD, Touch)
@@ -2586,15 +4318,15 @@
           let distance = getDefaultDistance();
           let desiredDistance = distance;
 
-          const MIN_DIST = 16;
+          const MIN_DIST = 12;
           const MAX_DIST = 320;
           const MIN_PITCH = -1.22;
           const MAX_PITCH = 1.32;
 
           function clampTarget(v) {
-            v.x = clamp(v.x, -76, 76);
-            v.y = clamp(v.y, -28, 92);
-            v.z = clamp(v.z, -28, 155);
+            v.x = clamp(v.x, -142, 76);
+            v.y = clamp(v.y, -28, 102);
+            v.z = clamp(v.z, -148, 155);
           }
 
           function resetView() {
@@ -2604,17 +4336,206 @@
             desiredDistance = getDefaultDistance();
           }
 
+          const cinematicBtn = document.getElementById('cinematic-btn');
+          const cinematicIcon = document.getElementById('cinematic-icon');
+          const cinematicLabel = document.getElementById('cinematic-label');
+
+          // Exterior & stair-climb camera guide curves (t = 0.0s .. 11.0s), threading the 8x8 iron cage grid cleanly
+          const stairCamPosCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(34.0,  58.0, 130.0),  // Exterior 3/4 watching person finish lower flight + crawler above
+            new THREE.Vector3(44.0,  62.0, 114.0),  // Watching person cross mid-landing
+            new THREE.Vector3(20.5,  75.5,  82.5),  // Threading cleanly through center of an 8x8 front cage opening
+            new THREE.Vector3(15.5,  81.5,  42.0),  // Following behind person climbing the upper flight
+            new THREE.Vector3(15.5,  81.2,   6.0),  // Entering Floor 4 portal during brief side-glance at crawler
+            new THREE.Vector3(16.5,  80.6, -10.8)   // Settling inside Floor 4 corridor behind the character
+          ], false, 'centripetal', 0.5);
+
+          const stairCamLookCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-10.0, 42.0,  55.0),
+            new THREE.Vector3(  4.0, 48.0,  64.0),
+            new THREE.Vector3( 13.5, 62.0,  36.0),
+            new THREE.Vector3( 13.5, 72.0,   8.0),
+            new THREE.Vector3(  4.0, 76.0, -12.0),
+            new THREE.Vector3(-28.0, 76.2, -14.8)
+          ], false, 'centripetal', 0.5);
+
+          // Over-the-shoulder corner transition & tense hold focusing on the elevator doors & empty shaft
+          const cornerCamPosCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-61.0, 80.6, -10.8),  // Leaving hallway follow behind Door 4
+            new THREE.Vector3(-82.0, 80.5, -10.2),  // Passing behind stopping character at corner
+            new THREE.Vector3(-95.8, 80.1, -11.4),  // Swinging cleanly around left shoulder into T-junction
+            new THREE.Vector3(-98.8, 79.8, -13.2),  // Settled over-the-shoulder framing peeking head + full elevator
+            new THREE.Vector3(-99.2, 79.5, -14.8)   // Slow dramatic push-in during door glitch, empty shaft & cab drop
+          ], false, 'centripetal', 0.5);
+
+          const cornerCamLookCurve = new THREE.CatmullRomCurve3([
+            new THREE.Vector3(-108.0, 76.2,  -17.0),
+            new THREE.Vector3(-109.5, 75.5,  -54.0),
+            new THREE.Vector3(-113.0, 74.2, -102.0),
+            new THREE.Vector3(-114.2, 72.5, -125.0),
+            new THREE.Vector3(-115.0, 70.2, -134.5)
+          ], false, 'centripetal', 0.5);
+
+          const CINE_DURATION = 35.6;
+          let cinematicActive = false;
+          let cinematicElapsed = 0.0;
+          const cinePosTmp = new THREE.Vector3();
+          const cineLookTmp = new THREE.Vector3();
+          const cinePosAlt = new THREE.Vector3();
+          const cineLookAlt = new THREE.Vector3();
+          const cineShakeTmp = new THREE.Vector3();
+          const cineSmoothPos = new THREE.Vector3();
+          const cineSmoothLook = new THREE.Vector3();
+          const cineOffsetTmp = new THREE.Vector3();
+          let cineCameraInit = false;
+
+          function evaluateCinematicCamera(t, tSec, personPos, outPos, outLook) {
+            if (t < 11.0) {
+              // Phase 1: Exterior stairs -> landing U-turn -> upper flight -> Floor 4 entrance
+              const u = clamp(t / 11.0, 0, 1);
+              stairCamPosCurve.getPoint(u, outPos);
+              stairCamLookCurve.getPoint(u, outLook);
+
+              const personTrack = (1.0 - smoothstep(9.2, 11.0, t)) * 0.42;
+              outLook.x = lerp(outLook.x, personPos.x, personTrack);
+              outLook.y = lerp(outLook.y, personPos.y + 4.5, personTrack);
+              outLook.z = lerp(outLook.z, personPos.z, personTrack);
+            } else if (t < 16.2) {
+              // Phase 2: Cinematic trailing follow shot behind the walking person down Floor 4 corridor
+              const leadX = clamp(personPos.x + 21.5, -61.0, 16.5);
+              outPos.set(leadX, 80.6, -10.8);
+              outLook.set(personPos.x - 32.0, 76.2, -14.8);
+
+              if (t < 11.8) {
+                const b = smoothstep(11.0, 11.8, t);
+                stairCamPosCurve.getPoint(1.0, cinePosAlt);
+                stairCamLookCurve.getPoint(1.0, cineLookAlt);
+                outPos.lerpVectors(cinePosAlt, outPos, b);
+                outLook.lerpVectors(cineLookAlt, outLook, b);
+              }
+            } else if (t < 29.6) {
+              // Phase 3: Over-the-shoulder corner shot holding through door glitch, empty shaft, cab drop & limb-by-limb rise
+              const rawU = clamp((t - 16.2) / (29.6 - 16.2), 0, 1);
+              const u = rawU < 0.26
+                ? smoothstep(0.0, 0.26, rawU) * 0.76
+                : lerp(0.76, 1.0, smoothstep(0.26, 1.0, rawU));
+              cornerCamPosCurve.getPoint(u, outPos);
+              cornerCamLookCurve.getPoint(u, outLook);
+            } else {
+              // Phase 4: Smoothly pan off the rising elevator creature and follow character retreating stealthily (+X)
+              const panT = smoothstep(29.6, 31.8, t);
+              const followX = clamp(personPos.x - 24.0, -99.2, -52.0);
+              cinePosAlt.set(followX, 79.6, -11.8);
+              cineLookAlt.set(personPos.x + 18.0, 75.5, -14.2);
+
+              cornerCamPosCurve.getPoint(1.0, outPos);
+              cornerCamLookCurve.getPoint(1.0, outLook);
+
+              outPos.lerp(cinePosAlt, panT);
+              // Swing look target smoothly around through the corner toward the opposite end of the corridor
+              if (panT < 0.5) {
+                const halfT = panT * 2.0;
+                outLook.lerp(new THREE.Vector3(-84.0, 75.5, -24.0), halfT);
+              } else {
+                const halfT = (panT - 0.5) * 2.0;
+                outLook.set(-84.0, 75.5, -24.0).lerp(cineLookAlt, halfT);
+              }
+            }
+
+            // Subtle organic handheld breathing (calmer during the tense elevator over-the-shoulder hold)
+            const breathScale = (t > 18.8 && t < 29.6) ? 0.38 : 1.0;
+            outPos.y += Math.sin(tSec * 2.1) * 0.11 * breathScale;
+            outPos.x += Math.cos(tSec * 1.4) * 0.06 * breathScale;
+          }
+
+          function updateCinematicButtonUI() {
+            if (!cinematicBtn || !cinematicIcon || !cinematicLabel) return;
+            if (cinematicActive) {
+              cinematicBtn.classList.add('playing');
+              cinematicLabel.textContent = 'Detener';
+              cinematicIcon.innerHTML = '<rect x="5" y="5" width="14" height="14" rx="2"></rect>';
+            } else {
+              cinematicBtn.classList.remove('playing');
+              cinematicLabel.textContent = 'Reproducir';
+              cinematicIcon.innerHTML = '<polygon points="6,4 20,12 6,20"></polygon>';
+            }
+          }
+
+          function syncOrbitFromCamera(lookPt) {
+            cineOffsetTmp.subVectors(camera.position, lookPt);
+            const dist = clamp(cineOffsetTmp.length(), MIN_DIST, MAX_DIST);
+            const horiz = Math.max(0.001, Math.hypot(cineOffsetTmp.x, cineOffsetTmp.z));
+            const newYaw = Math.atan2(cineOffsetTmp.x, cineOffsetTmp.z);
+            const newPitch = clamp(Math.atan2(cineOffsetTmp.y, horiz), MIN_PITCH, MAX_PITCH);
+
+            target.copy(lookPt);
+            desiredTarget.copy(lookPt);
+            clampTarget(desiredTarget);
+            target.copy(desiredTarget);
+
+            yaw = newYaw;
+            desiredYaw = newYaw;
+            pitch = newPitch;
+            desiredPitch = newPitch;
+            distance = dist;
+            desiredDistance = dist;
+          }
+
           const dom = renderer.domElement;
           let isDragging = false;
           let dragMode = 'orbit';
           let prevX = 0;
           let prevY = 0;
+          const keys = Object.create(null);
+
+          function clearHeldKeys() {
+            for (const k in keys) keys[k] = false;
+          }
+
+          function startCinematic() {
+            cinematicActive = true;
+            cinematicElapsed = 0.0;
+            cineCameraInit = false;
+            isDragging = false;
+            clearHeldKeys();
+            dom.style.cursor = 'default';
+            stairPerson.startCinematicPose();
+            elevatorSystem.startCinematic();
+            updateCinematicButtonUI();
+          }
+
+          function stopCinematic(syncPose, completed) {
+            if (!cinematicActive) return;
+            cinematicActive = false;
+            dom.style.cursor = '';
+            clearHeldKeys();
+            stairPerson.stopCinematicPose(!!completed);
+            elevatorSystem.stopCinematic(!!completed);
+            if (syncPose) {
+              syncOrbitFromCamera(cineSmoothLook);
+            }
+            updateCinematicButtonUI();
+          }
+
+          if (cinematicBtn) {
+            cinematicBtn.addEventListener('mousedown', function (e) { e.stopPropagation(); });
+            cinematicBtn.addEventListener('touchstart', function (e) { e.stopPropagation(); }, { passive: true });
+            cinematicBtn.addEventListener('click', function (e) {
+              e.stopPropagation();
+              if (cinematicActive) {
+                stopCinematic(true, false);
+              } else {
+                startCinematic();
+              }
+            });
+          }
 
           dom.addEventListener('contextmenu', function (e) {
             e.preventDefault();
           });
 
           dom.addEventListener('mousedown', function (e) {
+            if (cinematicActive) return;
             isDragging = true;
             prevX = e.clientX;
             prevY = e.clientY;
@@ -2630,7 +4551,7 @@
           });
 
           window.addEventListener('mousemove', function (e) {
-            if (!isDragging) return;
+            if (cinematicActive || !isDragging) return;
             const dx = e.clientX - prevX;
             const dy = e.clientY - prevY;
             prevX = e.clientX;
@@ -2645,11 +4566,13 @@
           });
 
           dom.addEventListener('dblclick', function () {
+            if (cinematicActive) return;
             resetView();
           });
 
           dom.addEventListener('wheel', function (e) {
             e.preventDefault();
+            if (cinematicActive) return;
             const zoomFactor = Math.exp(e.deltaY * 0.0011);
             desiredDistance = clamp(desiredDistance * zoomFactor, MIN_DIST, MAX_DIST);
           }, { passive: false });
@@ -2674,6 +4597,7 @@
 
           dom.addEventListener('touchstart', function (e) {
             e.preventDefault();
+            if (cinematicActive) return;
             if (e.touches.length === 1) {
               const now = performance.now();
               if (now - lastTapTime < 280) {
@@ -2695,6 +4619,7 @@
 
           dom.addEventListener('touchmove', function (e) {
             e.preventDefault();
+            if (cinematicActive) return;
             if (e.touches.length === 1) {
               const dx = e.touches[0].clientX - prevX;
               const dy = e.touches[0].clientY - prevY;
@@ -2722,16 +4647,19 @@
           }, { passive: false });
 
           dom.addEventListener('touchend', function (e) {
+            if (cinematicActive) return;
             if (e.touches.length === 1) {
               prevX = e.touches[0].clientX;
               prevY = e.touches[0].clientY;
             }
           }, { passive: false });
 
-          const keys = Object.create(null);
           window.addEventListener('keydown', function (e) {
+            if (cinematicActive) return;
             const k = e.key.toLowerCase();
             if (k === 'r') {
+              stairPerson.resetToIdle();
+              elevatorSystem.resetToIdle();
               resetView();
               return;
             }
@@ -2757,53 +4685,8 @@
             requestAnimationFrame(animate);
             const dt = Math.min((now - lastTime) * 0.001, 0.05);
             lastTime = now;
-
-            const moveSpeed = (34 + distance * 0.24) * dt;
-            const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
-            const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
-
-            let moved = false;
-            if (keys['w'] || keys['arrowup']) {
-              desiredTarget.addScaledVector(forward, moveSpeed);
-              moved = true;
-            }
-            if (keys['s'] || keys['arrowdown']) {
-              desiredTarget.addScaledVector(forward, -moveSpeed);
-              moved = true;
-            }
-            if (keys['d'] || keys['arrowright']) {
-              desiredTarget.addScaledVector(right, moveSpeed);
-              moved = true;
-            }
-            if (keys['a'] || keys['arrowleft']) {
-              desiredTarget.addScaledVector(right, -moveSpeed);
-              moved = true;
-            }
-            if (keys['e'] || keys[' ']) {
-              desiredTarget.y += moveSpeed * 0.85;
-              moved = true;
-            }
-            if (keys['q']) {
-              desiredTarget.y -= moveSpeed * 0.85;
-              moved = true;
-            }
-            if (moved) clampTarget(desiredTarget);
-
-            const smooth = 1 - Math.exp(-10 * dt);
-            yaw = lerp(yaw, desiredYaw, smooth);
-            pitch = lerp(pitch, desiredPitch, smooth);
-            distance = lerp(distance, desiredDistance, smooth);
-            target.lerp(desiredTarget, smooth);
-
-            const cosPitch = Math.cos(pitch);
-            camera.position.set(
-              target.x + distance * Math.sin(yaw) * cosPitch,
-              target.y + distance * Math.sin(pitch),
-              target.z + distance * Math.cos(yaw) * cosPitch
-            );
-            camera.lookAt(target);
-
             const tSec = now * 0.001;
+
             mistUniforms.uMistTime.value = tSec;
 
             // Eerie realistic horror flicker on the interior stairwell doorway & hallway lights
@@ -2822,8 +4705,91 @@
               sp.position.y = d.baseY + Math.cos(tSec * d.speed * 0.7 + d.phase) * d.ampY;
             }
 
+            if (cinematicActive) {
+              cinematicElapsed += dt;
+            }
+
+            // Update animated entities first so the cinematic camera tracks the person's exact frame position
             creature.update(dt, tSec, camera.position);
-            stairPerson.update(dt, tSec, creature.getPosition(), creature.getMood());
+            stairPerson.update(dt, tSec, creature.getPosition(), creature.getMood(), cinematicElapsed);
+            elevatorSystem.update(dt, tSec, cinematicElapsed);
+
+            if (cinematicActive) {
+              evaluateCinematicCamera(
+                cinematicElapsed,
+                tSec,
+                stairPerson.getWorldPosition(),
+                cinePosTmp,
+                cineLookTmp
+              );
+
+              if (!cineCameraInit) {
+                cineSmoothPos.copy(cinePosTmp);
+                cineSmoothLook.copy(cineLookTmp);
+                cineCameraInit = true;
+              } else {
+                const camSmooth = 1.0 - Math.exp(-5.8 * dt);
+                cineSmoothPos.lerp(cinePosTmp, camSmooth);
+                cineSmoothLook.lerp(cineLookTmp, camSmooth);
+              }
+
+              elevatorSystem.getCameraShake(cinematicElapsed, cineShakeTmp);
+              camera.position.copy(cineSmoothPos).add(cineShakeTmp);
+              camera.lookAt(
+                cineSmoothLook.x + cineShakeTmp.x * 0.45,
+                cineSmoothLook.y + cineShakeTmp.y * 0.65,
+                cineSmoothLook.z
+              );
+
+              if (cinematicElapsed >= CINE_DURATION) {
+                stopCinematic(true, true);
+              }
+            } else {
+              const moveSpeed = (34 + distance * 0.24) * dt;
+              const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+              const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+              let moved = false;
+              if (keys['w'] || keys['arrowup']) {
+                desiredTarget.addScaledVector(forward, moveSpeed);
+                moved = true;
+              }
+              if (keys['s'] || keys['arrowdown']) {
+                desiredTarget.addScaledVector(forward, -moveSpeed);
+                moved = true;
+              }
+              if (keys['d'] || keys['arrowright']) {
+                desiredTarget.addScaledVector(right, moveSpeed);
+                moved = true;
+              }
+              if (keys['a'] || keys['arrowleft']) {
+                desiredTarget.addScaledVector(right, -moveSpeed);
+                moved = true;
+              }
+              if (keys['e'] || keys[' ']) {
+                desiredTarget.y += moveSpeed * 0.85;
+                moved = true;
+              }
+              if (keys['q']) {
+                desiredTarget.y -= moveSpeed * 0.85;
+                moved = true;
+              }
+              if (moved) clampTarget(desiredTarget);
+
+              const smooth = 1 - Math.exp(-10 * dt);
+              yaw = lerp(yaw, desiredYaw, smooth);
+              pitch = lerp(pitch, desiredPitch, smooth);
+              distance = lerp(distance, desiredDistance, smooth);
+              target.lerp(desiredTarget, smooth);
+
+              const cosPitch = Math.cos(pitch);
+              camera.position.set(
+                target.x + distance * Math.sin(yaw) * cosPitch,
+                target.y + distance * Math.sin(pitch),
+                target.z + distance * Math.cos(yaw) * cosPitch
+              );
+              camera.lookAt(target);
+            }
 
             renderer.render(scene, camera);
           }
