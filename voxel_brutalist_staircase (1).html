@@ -1,0 +1,2706 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Voxel Scene</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+      -webkit-user-select: none;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background-color: #192026;
+      touch-action: none;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      cursor: grab;
+    }
+
+    canvas:active {
+      cursor: grabbing;
+    }
+  </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+  <script>
+    (function () {
+      'use strict';
+
+      // =========================================================================
+      // 1. GLOBAL CONSTANTS & MATH / NOISE UTILITIES
+      // =========================================================================
+      const FOG_HEX = 0x192026;
+      const NX = 290;
+      const NY = 240;
+      const NZ = 100;
+      const FLOOR_H = 60;
+      const ORIGIN_X = 145;
+      const ORIGIN_Y = 120;
+      const ORIGIN_Z = 14;
+
+      const voxelType = new Uint8Array(NX * NY * NZ);
+      const voxelColor = new Uint32Array(NX * NY * NZ);
+
+      function clamp(v, min, max) {
+        return v < min ? min : (v > max ? max : v);
+      }
+
+      function lerp(a, b, t) {
+        return a + (b - a) * t;
+      }
+
+      function smoothstep(edge0, edge1, x) {
+        const t = clamp((x - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
+      }
+
+      // Deterministic integer hash in [0, 1)
+      function hash3(x, y, z) {
+        let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(z | 0, 2147483647);
+        h = (h ^ (h >>> 13)) | 0;
+        h = Math.imul(h, 1274126177);
+        h = (h ^ (h >>> 16)) >>> 0;
+        return h / 4294967296;
+      }
+
+      function noise2(x, y) {
+        const xi = Math.floor(x);
+        const yi = Math.floor(y);
+        const xf = x - xi;
+        const yf = y - yi;
+        const u = xf * xf * (3 - 2 * xf);
+        const v = yf * yf * (3 - 2 * yf);
+        const a = hash3(xi, yi, 17);
+        const b = hash3(xi + 1, yi, 17);
+        const c = hash3(xi, yi + 1, 17);
+        const d = hash3(xi + 1, yi + 1, 17);
+        return lerp(lerp(a, b, u), lerp(c, d, u), v);
+      }
+
+      function fbm2(x, y) {
+        return (
+          noise2(x, y) * 0.55 +
+          noise2(x * 2.03 + 13.7, y * 2.03 + 7.1) * 0.30 +
+          noise2(x * 4.11 + 29.3, y * 4.11 + 19.9) * 0.15
+        );
+      }
+
+      // =========================================================================
+      // 2. VOXEL GRID ACCESSORS & WEATHERED BRUTALIST PALETTES
+      // =========================================================================
+      function voxelIndex(x, y, z) {
+        return (y * NZ + z) * NX + x;
+      }
+
+      function setVoxel(x, y, z, r, g, b, type) {
+        if (x < 0 || x >= NX || y < 0 || y >= NY || z < 0 || z >= NZ) return;
+        const idx = voxelIndex(x, y, z);
+        voxelType[idx] = type || 1;
+        const cr = clamp(Math.round(r), 0, 255);
+        const cg = clamp(Math.round(g), 0, 255);
+        const cb = clamp(Math.round(b), 0, 255);
+        voxelColor[idx] = (cr << 16) | (cg << 8) | cb;
+      }
+
+      function clearVoxel(x, y, z) {
+        if (x < 0 || x >= NX || y < 0 || y >= NY || z < 0 || z >= NZ) return;
+        const idx = voxelIndex(x, y, z);
+        voxelType[idx] = 0;
+        voxelColor[idx] = 0;
+      }
+
+      function getVoxelType(x, y, z) {
+        if (x < 0 || x >= NX || y < 0 || y >= NY || z < 0 || z >= NZ) return 0;
+        return voxelType[voxelIndex(x, y, z)];
+      }
+
+      // Weathered Soviet brutalist concrete with damp streaks, cracks, black mold & spalling
+      function concreteColor(x, y, z, darkBias) {
+        const macro = fbm2(x * 0.048, y * 0.042);
+        const detail = fbm2(x * 0.16 + 7.4, y * 0.14 + 19.2);
+        const streak = noise2(x * 0.34 + 3.1, y * 0.018);
+        const fine = hash3(x, y, z);
+
+        const stain = streak > 0.56 ? (streak - 0.56) * 1.15 : 0;
+        const mold = (macro < 0.36 && detail < 0.48) ? (0.36 - macro) * 1.25 : 0;
+
+        const crackField = Math.abs(fbm2(x * 0.09 + 52.3, y * 0.07 + 14.1) - 0.50);
+        const crack = crackField < 0.016 ? (1.0 - crackField / 0.016) * 44 : 0;
+
+        const spall = detail > 0.64 ? 14 : (detail < 0.32 ? -18 : 0);
+        const rustSeep = (streak > 0.68 && detail > 0.54) ? (streak - 0.68) * 1.1 : 0;
+
+        let lum = 122 + (macro - 0.5) * 56 + (detail - 0.5) * 26 + (fine - 0.5) * 20
+          + spall - stain * 64 - mold * 74 - crack - (darkBias || 0);
+        lum = clamp(lum, 24, 188);
+
+        const r = lum * (0.98 - mold * 0.40 + rustSeep * 0.36);
+        const g = lum * (0.99 + mold * 0.08 - rustSeep * 0.06);
+        const b = lum * (0.95 - mold * 0.34 - rustSeep * 0.32);
+        return [r, g, b];
+      }
+
+      // Exposed weathered soot-stained brickwork showing beneath peeling plaster
+      function brickColor(x, y, z) {
+        const mortar = (y % 2 === 0) && ((x + (y % 4 === 0 ? 0 : 2)) % 4 === 0);
+        const damp = fbm2(x * 0.09 + 3.7, y * 0.08 + 9.1);
+        const fine = hash3(x, y, z);
+        const soot = damp < 0.40 ? (0.40 - damp) * 1.2 : 0;
+        if (mortar) {
+          const m = (56 + fine * 18) * (1 - soot * 0.5);
+          return [m, m - 2, m - 5];
+        }
+        const shade = (0.64 + fine * 0.36) * (1 - soot * 0.55);
+        return [112 * shade, 54 * shade, 42 * shade];
+      }
+
+      // Corroded iron cage bars with flaky oxidized rust blotches & dark scale
+      function rustedIronColor(x, y, z) {
+        const n = fbm2(x * 0.24 + z * 0.18, y * 0.24);
+        const fine = hash3(x, y, z);
+        if (n > 0.54) {
+          const rt = clamp((n - 0.54) / 0.34, 0, 1);
+          return [
+            lerp(64, 134, rt) + (fine - 0.5) * 20,
+            lerp(34, 56, rt) + (fine - 0.5) * 12,
+            lerp(24, 28, rt) + (fine - 0.5) * 8
+          ];
+        }
+        const v = 28 + n * 28 + (fine - 0.5) * 14;
+        return [v + 6, v + 3, v + 2];
+      }
+
+      // Dark wood/rusted metal window frame
+      function frameColor(x, y, z) {
+        const n = hash3(x, y, z);
+        const v = 42 + n * 22;
+        return [v + 12, v + 5, v - 2];
+      }
+
+      // =========================================================================
+      // 3. BUILD BRUTALIST FACADE, DOUBLE-WIDTH U-STAIRCASE & TALL IRON CAGE
+      // =========================================================================
+      function buildArchitecture() {
+        const WALL_Z_BACK = 12;
+        const WALL_Z_FRONT = 14; // Outer facade surface is at wz = 15 - 14 = +1.0
+
+        // Floor slab top voxel Y levels (each floor is 60 voxels tall)
+        // Floor 1: gy=0..59, Floor 2: gy=60..119, Floor 3: gy=120..179, Floor 4: gy=180..239
+        const floorBases = [0, 60, 120, 180];
+
+        // 1) Main Extended Facade Wall (concrete + peeling brick patches + slab seams)
+        for (let y = 0; y < NY; y++) {
+          const slabMod = y % FLOOR_H;
+          const isSlabJoint = (slabMod === 0 || slabMod === 1);
+          const slabStain = slabMod > FLOOR_H - 7 ? (slabMod - (FLOOR_H - 7)) * 3.8 : (slabMod < 5 ? (5 - slabMod) * 3.0 : 0);
+          for (let x = 0; x < NX; x++) {
+            const brickMask = fbm2(x * 0.042 + 41.2, y * 0.048 + 11.8);
+            const showBrick = brickMask > 0.645 && !isSlabJoint;
+
+            for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
+              if (z === WALL_Z_FRONT && showBrick) {
+                const bc = brickColor(x, y, z);
+                setVoxel(x, y, z, bc[0], bc[1], bc[2], 1);
+              } else {
+                const cc = concreteColor(x, y, z, (isSlabJoint ? 34 : 0) + slabStain);
+                setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+              }
+            }
+          }
+        }
+
+        // 2) Vertical Structural Pilasters framing the staircase core & outer bays
+        const pilasterXs = [14, 52, 90, 113, 176, 199, 237, 275];
+        for (let p = 0; p < pilasterXs.length; p++) {
+          const px = pilasterXs[p];
+          const w = (px === 113 || px === 176) ? 3 : 2;
+          for (let y = 0; y < NY; y++) {
+            for (let dx = 0; dx < w; dx++) {
+              const x = px + dx;
+              for (let z = WALL_Z_FRONT + 1; z <= WALL_Z_FRONT + 2; z++) {
+                const cc = concreteColor(x, y, z, 6);
+                setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+              }
+            }
+          }
+        }
+
+        // 3) Window Bays across the extended facade (10 columns: 5 left, 5 right)
+        const windowLeftCenters = [33, 71, 102];
+        const windowOuterLeft = [1, 20]; // extra far-side bays fading into mist
+        const windowRightCenters = [188, 218, 256];
+        const windowOuterRight = [270, 288];
+        const windowXs = [5, 33, 62, 81, 101, 188, 208, 227, 256, 284];
+        const WIN_W = 14;
+        const WIN_H = 25;
+
+        function carveWindow(cx, baseY, seed) {
+          const x0 = cx - Math.floor(WIN_W / 2);
+          const x1 = x0 + WIN_W - 1;
+          const y0 = baseY + 14;
+          const y1 = y0 + WIN_H - 1;
+          if (x0 < 2 || x1 >= NX - 2 || y1 >= NY - 2) return;
+
+          // Dark room interior box behind window (gz = 5..11)
+          for (let y = y0 - 1; y <= y1 + 1; y++) {
+            for (let x = x0 - 1; x <= x1 + 1; x++) {
+              // Back dark wall at gz = 5
+              const bg = 14 + hash3(x, y, 5) * 10;
+              setVoxel(x, y, 5, bg, bg + 1, bg + 3, 1);
+              // Side/top/bottom dark reveals around interior box
+              if (x === x0 - 1 || x === x1 + 1 || y === y0 - 1 || y === y1 + 1) {
+                for (let z = 6; z <= WALL_Z_BACK - 1; z++) {
+                  const rv = 22 + hash3(x, y, z) * 12;
+                  setVoxel(x, y, z, rv, rv, rv + 2, 1);
+                }
+              }
+            }
+          }
+
+          // Carve opening through main wall
+          for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+              for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
+                clearVoxel(x, y, z);
+              }
+            }
+          }
+
+          // Exterior concrete sill & heavy dark grime/mold drip streaks below sill
+          for (let x = x0 - 1; x <= x1 + 1; x++) {
+            const sc = concreteColor(x, y0 - 1, WALL_Z_FRONT + 1, -4);
+            setVoxel(x, y0 - 1, WALL_Z_FRONT + 1, sc[0], sc[1], sc[2], 1);
+            // Weathering drip under sill
+            const cornerBoost = (x <= x0 + 1 || x >= x1 - 1) ? 7 : 0;
+            const dripLen = 5 + cornerBoost + Math.floor(hash3(x, y0, seed) * 14);
+            for (let dy = 1; dy <= dripLen; dy++) {
+              const py = y0 - 1 - dy;
+              if (py >= 0) {
+                const fade = 1 - dy / (dripLen + 2);
+                const dc = concreteColor(x, py, WALL_Z_FRONT, 18 + fade * 32);
+                setVoxel(x, py, WALL_Z_FRONT, dc[0], dc[1], dc[2], 1);
+              }
+            }
+          }
+
+          // Window outer frame & cross mullions at gz = 13
+          const midX = Math.floor((x0 + x1) / 2);
+          const midY = Math.floor((y0 + y1) / 2) + 1;
+          for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+              const isBorder = (x === x0 || x === x1 || y === y0 || y === y1);
+              const isMullion = (x === midX || y === midY);
+              if (isBorder || isMullion) {
+                const fc = frameColor(x, y, 13);
+                setVoxel(x, y, 13, fc[0], fc[1], fc[2], 1);
+              } else {
+                // Broken jagged glass pane logic per quadrant
+                const qx = x < midX ? 0 : 1;
+                const qy = y < midY ? 0 : 1;
+                const paneSeed = seed * 17 + qx * 5 + qy * 11;
+                const brokenRoll = hash3(paneSeed, qx, qy);
+
+                // Distance from nearest frame/mullion edge so shards cling to edges
+                const dxEdge = Math.min(Math.abs(x - x0), Math.abs(x - x1), Math.abs(x - midX));
+                const dyEdge = Math.min(Math.abs(y - y0), Math.abs(y - y1), Math.abs(y - midY));
+                const edgeDist = Math.min(dxEdge, dyEdge);
+
+                let hasGlass = true;
+                if (brokenRoll < 0.48) {
+                  // Jagged shattered hole in pane center
+                  const jag = hash3(x * 3 + seed, y * 3 + qy, paneSeed) * 2.2;
+                  if (edgeDist > 1.2 + jag) hasGlass = false;
+                } else if (brokenRoll < 0.62) {
+                  // Mostly blown-out pane with tiny corner shards
+                  if (dxEdge + dyEdge > 3.2) hasGlass = false;
+                }
+
+                if (hasGlass) {
+                  const gTone = 74 + hash3(x, y, 13) * 24;
+                  setVoxel(x, y, 13, gTone - 4, gTone + 4, gTone + 10, 2);
+                }
+              }
+            }
+          }
+        }
+
+        // Populate windows on all 4 floors
+        for (let f = 0; f < floorBases.length; f++) {
+          const fy = floorBases[f];
+          for (let i = 0; i < windowXs.length; i++) {
+            // Skip window bays too close to the staircase outer pilasters if overlapping
+            const wx = windowXs[i];
+            if (wx > 106 && wx < 182) continue;
+            carveWindow(wx, fy, f * 31 + i * 7 + 3);
+          }
+          // Lower two floors also get dark central windows flanking/under the cantilevered stair
+          if (f <= 1) {
+            carveWindow(129, fy, f * 43 + 91);
+            carveWindow(160, fy, f * 47 + 97);
+          }
+        }
+
+        // 4) Carve Tall Entrance Doorways for Floor 3 (Lower Flight) & Floor 4 (Upper Flight)
+        //    Height = 34 voxels, width = 26 voxels (exact match to each staircase flight!)
+        function carveTallEntry(x0, x1, floorTopY, height) {
+          const y0 = floorTopY + 1;
+          const y1 = floorTopY + height;
+          const depthZ = 2; // Deep dark corridor with NO dividing wall inside
+
+          // Dark interior room walls, floor, ceiling (gz = depthZ..11)
+          for (let y = floorTopY; y <= y1 + 1; y++) {
+            for (let x = x0 - 1; x <= x1 + 1; x++) {
+              // Back corridor wall
+              const backV = 11 + hash3(x, y, depthZ) * 8;
+              setVoxel(x, y, depthZ, backV, backV + 1, backV + 2, 1);
+
+              // Floor slab, ceiling slab, side walls inside corridor
+              if (y === floorTopY || y === y1 + 1 || x === x0 - 1 || x === x1 + 1) {
+                for (let z = depthZ + 1; z <= WALL_Z_BACK - 1; z++) {
+                  const iv = (y === floorTopY ? 34 : 18) + hash3(x, y, z) * 10;
+                  setVoxel(x, y, z, iv, iv, iv + 2, 1);
+                }
+              }
+            }
+          }
+
+          // Clear interior & facade doorway opening completely
+          for (let y = y0; y <= y1; y++) {
+            for (let x = x0; x <= x1; x++) {
+              for (let z = depthZ + 1; z <= WALL_Z_FRONT; z++) {
+                clearVoxel(x, y, z);
+              }
+            }
+          }
+
+          // Floor threshold slab through main wall
+          for (let x = x0 - 1; x <= x1 + 1; x++) {
+            for (let z = WALL_Z_BACK; z <= WALL_Z_FRONT; z++) {
+              const cc = concreteColor(x, floorTopY, z, 10);
+              setVoxel(x, floorTopY, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+
+          // Reinforced concrete lintel above doorway (protruding 1 voxel)
+          for (let x = x0 - 2; x <= x1 + 2; x++) {
+            for (let dy = 1; dy <= 2; dy++) {
+              const ly = y1 + dy;
+              if (ly < NY) {
+                const lc = concreteColor(x, ly, WALL_Z_FRONT + 1, 14);
+                setVoxel(x, ly, WALL_Z_FRONT + 1, lc[0], lc[1], lc[2], 1);
+              }
+            }
+          }
+        }
+
+        // Floor 3 entry (Lower Flight: gx = 118..143, gy = 121..154, lintel at gy = 155..156)
+        carveTallEntry(118, 143, 120, 34);
+
+        // Floor 4 entry (Upper Flight: gx = 146..171, gy = 181..214, lintel at gy = 215..216)
+        carveTallEntry(146, 171, 180, 34);
+
+        // Dark central archway under the stairs on Floor 1 & 2 for depth
+        carveTallEntry(136, 153, 0, 34);
+        carveTallEntry(136, 153, 60, 34);
+
+        // 5) Clean Double-Width U-Shaped Cantilevered Staircase
+        //    - Lower Flight: gx = 118..143 (width 26), 14 steps (dz=4, dy=2), gz = 15..70
+        //      Step 0 top gy=122 (wy=3), Step 12 top gy=146 (wy=27, wz=49..53), Step 13 top gy=148 (wy=29, wz=53..57)
+        //    - Spacious Mid-Landing: gx = 118..171 (width 54), gz = 71..94 (depth 24), top gy=150 (wy=31)
+        //    - Upper Flight: gx = 146..171 (width 26), 14 steps (dz=4, dy=2), gz = 70..15
+        //      Step 0 top gy=152 (wy=33), Step 13 top gy=178 (wy=59) -> straight into Floor 4 (gy=180, wy=61)
+
+        const STEPS = 14;
+        const TREAD = 4;
+        const RISE = 2;
+        const FLIGHT_Z0 = 15; // wz = 1.0
+        const LANDING_Z0 = FLIGHT_Z0 + STEPS * TREAD; // 71 (wz = 57.0)
+        const LANDING_Z1 = LANDING_Z0 + 23;           // 94 (wz = 80..81)
+        const FRONT_WALL_Z0 = 95;                     // wz = 81..82
+        const FRONT_WALL_Z1 = 96;                     // wz = 82..83 (outer face wz = 83.0)
+        const LANDING_TOP_Y = 150;                    // wy = 31.0
+        const SLAB_THICK = 6;
+
+        // Lower Flight Steps (clean solid sloped underside + 14 sharp treads)
+        for (let s = 0; s < STEPS; s++) {
+          const stepTopY = 122 + s * RISE;
+          const zStart = FLIGHT_Z0 + s * TREAD;
+          const zEnd = zStart + TREAD - 1;
+          for (let z = zStart; z <= zEnd; z++) {
+            const t = (z - FLIGHT_Z0) / (STEPS * TREAD);
+            const underY = Math.floor(lerp(116, LANDING_TOP_Y - SLAB_THICK, t));
+            for (let y = underY; y <= stepTopY; y++) {
+              const isTreadTop = (y === stepTopY);
+              for (let x = 118; x <= 143; x++) {
+                const cc = concreteColor(x, y, z, isTreadTop ? -4 : 10);
+                setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+              }
+            }
+          }
+        }
+
+        // Upper Flight Steps (clean solid sloped underside + 14 sharp treads connecting directly to Floor 4)
+        for (let s = 0; s < STEPS; s++) {
+          const stepTopY = 152 + s * RISE;
+          const zEnd = LANDING_Z0 - 1 - s * TREAD;
+          const zStart = zEnd - TREAD + 1;
+          for (let z = zStart; z <= zEnd; z++) {
+            const t = (LANDING_Z0 - 1 - z) / (STEPS * TREAD);
+            const underY = Math.floor(lerp(LANDING_TOP_Y - SLAB_THICK, 174, t));
+            for (let y = underY; y <= stepTopY; y++) {
+              const isTreadTop = (y === stepTopY);
+              for (let x = 146; x <= 171; x++) {
+                const cc = concreteColor(x, y, z, isTreadTop ? -4 : 10);
+                setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+              }
+            }
+          }
+        }
+
+        // Spacious Cantilevered Mid-Landing Slab (gx = 116..173, gz = 71..96)
+        for (let z = LANDING_Z0; z <= FRONT_WALL_Z1; z++) {
+          for (let y = LANDING_TOP_Y - SLAB_THICK; y <= LANDING_TOP_Y; y++) {
+            const isTop = (y === LANDING_TOP_Y);
+            for (let x = 116; x <= 173; x++) {
+              const cc = concreteColor(x, y, z, isTop ? -4 : 12);
+              setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+        }
+
+        // Clean Outer Parapets (Left sloped + flat, Front flat, Right flat + sloped)
+        // Left Outer Parapet (gx = 116..117, wx = -29..-27)
+        for (let z = FLIGHT_Z0; z <= FRONT_WALL_Z1; z++) {
+          const t = clamp((z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0), 0, 1);
+          const bottomY = z >= LANDING_Z0
+            ? (LANDING_TOP_Y - SLAB_THICK)
+            : Math.floor(lerp(116, LANDING_TOP_Y - SLAB_THICK, t));
+          const topY = z >= LANDING_Z0
+            ? 163 // wy = 44.0
+            : Math.round(lerp(134, 163, t)); // wy = 15.0 -> 44.0
+
+          for (let y = bottomY; y <= topY; y++) {
+            for (let x = 116; x <= 117; x++) {
+              const isRustBase = (y >= topY - 1 && x === 116 && ((z - FLIGHT_Z0) % 9 === 0));
+              const cc = isRustBase ? rustedIronColor(x, y, z) : concreteColor(x, y, z, y === topY ? -6 : 4);
+              setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+        }
+
+        // Right Outer Parapet (gx = 172..173, wx = 27..29)
+        for (let z = FLIGHT_Z0; z <= FRONT_WALL_Z1; z++) {
+          const t = clamp((z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0), 0, 1);
+          const bottomY = z >= LANDING_Z0
+            ? (LANDING_TOP_Y - SLAB_THICK)
+            : Math.floor(lerp(174, LANDING_TOP_Y - SLAB_THICK, t));
+          const topY = z >= LANDING_Z0
+            ? 163 // wy = 44.0
+            : Math.round(lerp(192, 163, t)); // wy = 73.0 -> 44.0
+
+          for (let y = bottomY; y <= topY; y++) {
+            for (let x = 172; x <= 173; x++) {
+              const isRustBase = (y >= topY - 1 && x === 173 && ((z - FLIGHT_Z0) % 9 === 0));
+              const cc = isRustBase ? rustedIronColor(x, y, z) : concreteColor(x, y, z, y === topY ? -6 : 4);
+              setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+        }
+
+        // Front Cantilevered Parapet Wall (gz = 95..96, gx = 116..173, top gy = 163 -> wy = 44.0)
+        for (let x = 116; x <= 173; x++) {
+          const rustDrip = noise2(x * 0.25, 4.2) > 0.62;
+          for (let y = LANDING_TOP_Y + 1; y <= 163; y++) {
+            for (let z = FRONT_WALL_Z0; z <= FRONT_WALL_Z1; z++) {
+              let cc = concreteColor(x, y, z, y === 163 ? -6 : 6);
+              if (z === FRONT_WALL_Z1 && rustDrip && y > 152) {
+                cc[0] = lerp(cc[0], 112, 0.42);
+                cc[1] = lerp(cc[1], 60, 0.42);
+                cc[2] = lerp(cc[2], 36, 0.42);
+              }
+              setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+        }
+
+        // Clean Center Dividing Wall between Lower & Upper Flights (gx = 144..145, gz = 15..70)
+        // Leaves the mid-landing completely open (gz = 71..94) for U-turn passage
+        for (let z = FLIGHT_Z0; z <= LANDING_Z0 - 1; z++) {
+          const t = (z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0);
+          const bottomY = Math.floor(lerp(116, LANDING_TOP_Y - SLAB_THICK, t));
+          const topY = Math.round(lerp(192, 163, t));
+          for (let y = bottomY; y <= topY; y++) {
+            for (let x = 144; x <= 145; x++) {
+              const cc = concreteColor(x, y, z, 8);
+              setVoxel(x, y, z, cc[0], cc[1], cc[2], 1);
+            }
+          }
+        }
+
+        // 6) Tall Square Rusted Iron Cage with Flat Grid Roof (up to gy = 215 -> wy = 96.0)
+        const CAGE_X0 = 116; // wx = -29
+        const CAGE_X1 = 173; // wx = +28..29
+        const CAGE_Z0 = 15;  // wz = 1
+        const CAGE_Z1 = 96;  // wz = 82..83
+        const CAGE_TOP_Y = 215; // wy = 95..96 (flush with Floor 4 entry lintel)
+        const BAR_STEP = 9;
+
+        function setIron(x, y, z) {
+          const ic = rustedIronColor(x, y, z);
+          setVoxel(x, y, z, ic[0], ic[1], ic[2], 1);
+        }
+
+        // Precompute clean grid bar positions (including exact corners)
+        const cageXs = [];
+        for (let x = CAGE_X0; x < CAGE_X1 - 3; x += BAR_STEP) cageXs.push(x);
+        cageXs.push(CAGE_X1);
+
+        const cageZs = [];
+        for (let z = CAGE_Z0; z < CAGE_Z1 - 3; z += BAR_STEP) cageZs.push(z);
+        cageZs.push(CAGE_Z1);
+
+        const cageYs = [];
+        for (let y = 134; y < CAGE_TOP_Y - 3; y += BAR_STEP) cageYs.push(y);
+        cageYs.push(CAGE_TOP_Y);
+
+        function leftParapetTopY(z) {
+          if (z >= LANDING_Z0) return 163;
+          const t = clamp((z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0), 0, 1);
+          return Math.round(lerp(134, 163, t));
+        }
+
+        function rightParapetTopY(z) {
+          if (z >= LANDING_Z0) return 163;
+          const t = clamp((z - FLIGHT_Z0) / (LANDING_Z0 - FLIGHT_Z0), 0, 1);
+          return Math.round(lerp(192, 163, t));
+        }
+
+        // Left Cage Wall (x = CAGE_X0)
+        for (let i = 0; i < cageZs.length; i++) {
+          const z = cageZs[i];
+          const yMin = leftParapetTopY(z) + 1;
+          for (let y = yMin; y <= CAGE_TOP_Y; y++) setIron(CAGE_X0, y, z);
+        }
+        for (let i = 0; i < cageYs.length; i++) {
+          const y = cageYs[i];
+          for (let z = CAGE_Z0; z <= CAGE_Z1; z++) {
+            if (y > leftParapetTopY(z)) setIron(CAGE_X0, y, z);
+          }
+        }
+        // Bottom anchor rail following left parapet crest
+        for (let z = CAGE_Z0; z <= CAGE_Z1; z++) {
+          setIron(CAGE_X0, leftParapetTopY(z) + 1, z);
+        }
+
+        // Right Cage Wall (x = CAGE_X1)
+        for (let i = 0; i < cageZs.length; i++) {
+          const z = cageZs[i];
+          const yMin = rightParapetTopY(z) + 1;
+          for (let y = yMin; y <= CAGE_TOP_Y; y++) setIron(CAGE_X1, y, z);
+        }
+        for (let i = 0; i < cageYs.length; i++) {
+          const y = cageYs[i];
+          for (let z = CAGE_Z0; z <= CAGE_Z1; z++) {
+            if (y > rightParapetTopY(z)) setIron(CAGE_X1, y, z);
+          }
+        }
+        // Bottom anchor rail following right parapet crest
+        for (let z = CAGE_Z0; z <= CAGE_Z1; z++) {
+          setIron(CAGE_X1, rightParapetTopY(z) + 1, z);
+        }
+
+        // Front Cage Wall (z = CAGE_Z1)
+        for (let i = 0; i < cageXs.length; i++) {
+          const x = cageXs[i];
+          for (let y = 164; y <= CAGE_TOP_Y; y++) setIron(x, y, CAGE_Z1);
+        }
+        for (let i = 0; i < cageYs.length; i++) {
+          const y = cageYs[i];
+          if (y >= 164) {
+            for (let x = CAGE_X0; x <= CAGE_X1; x++) setIron(x, y, CAGE_Z1);
+          }
+        }
+        // Bottom anchor rail along front parapet crest
+        for (let x = CAGE_X0; x <= CAGE_X1; x++) {
+          setIron(x, 164, CAGE_Z1);
+        }
+
+        // Flat Square Grid Roof (y = CAGE_TOP_Y)
+        for (let i = 0; i < cageXs.length; i++) {
+          const x = cageXs[i];
+          for (let z = CAGE_Z0; z <= CAGE_Z1; z++) setIron(x, CAGE_TOP_Y, z);
+        }
+        for (let i = 0; i < cageZs.length; i++) {
+          const z = cageZs[i];
+          for (let x = CAGE_X0; x <= CAGE_X1; x++) setIron(x, CAGE_TOP_Y, z);
+        }
+      }
+
+      // =========================================================================
+      // 4. WORLD-SPACE PROGRESSIVE INFINITE MIST SHADER INJECTION
+      // =========================================================================
+      function applyInfiniteMistShader(material, mistUniforms) {
+        material.onBeforeCompile = function (shader) {
+          shader.uniforms.uMistColor = mistUniforms.uMistColor;
+          shader.uniforms.uMistTime = mistUniforms.uMistTime;
+
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              '#include <common>',
+              '#include <common>\nvarying vec3 vWorldPos;'
+            )
+            .replace(
+              '#include <begin_vertex>',
+              '#include <begin_vertex>\nvec4 wpMist = modelMatrix * vec4(transformed, 1.0);\nvWorldPos = wpMist.xyz;'
+            );
+
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              '#include <common>',
+              [
+                '#include <common>',
+                'uniform vec3 uMistColor;',
+                'uniform float uMistTime;',
+                'varying vec3 vWorldPos;'
+              ].join('\n')
+            )
+            .replace(
+              '#include <fog_fragment>',
+              [
+                '#include <fog_fragment>',
+                'float driftA = sin(vWorldPos.x * 0.032 + uMistTime * 0.18) * 6.5 + cos(vWorldPos.y * 0.041 - uMistTime * 0.14) * 5.0;',
+                'float sideDist = abs(vWorldPos.x) + driftA * 0.45;',
+                'float sideT = clamp((sideDist - 78.0) / 58.0, 0.0, 1.0);',
+                'float sideFog = sideT * sideT * (3.0 - 2.0 * sideT);',
+                'float botDist = (-16.0 - vWorldPos.y) + driftA * 0.55;',
+                'float botT = clamp(botDist / 84.0, 0.0, 1.0);',
+                'float botFog = botT * botT * (3.0 - 2.0 * botT);',
+                'float topT = clamp((vWorldPos.y - 98.0) / 22.0, 0.0, 1.0);',
+                'float topFog = topT * topT * (3.0 - 2.0 * topT);',
+                'float envFog = clamp(max(max(sideFog, botFog), topFog), 0.0, 1.0);',
+                'gl_FragColor.rgb = mix(gl_FragColor.rgb, uMistColor, envFog);'
+              ].join('\n')
+            );
+        };
+      }
+
+      // =========================================================================
+      // 5. VOXEL MESH GENERATOR WITH FACE CULLING & VERTEX AMBIENT OCCLUSION
+      // =========================================================================
+      function buildVoxelMeshes(mistUniforms) {
+        const solidPos = [];
+        const solidNorm = [];
+        const solidCol = [];
+        const solidIdx = [];
+        let solidV = 0;
+
+        const glassPos = [];
+        const glassNorm = [];
+        const glassCol = [];
+        const glassIdx = [];
+        let glassV = 0;
+
+        const faces = [
+          {
+            dir: [0, 0, 1],
+            shade: 1.00,
+            corners: [[0,0,1],[1,0,1],[1,1,1],[0,1,1]],
+            ao: [
+              [[-1,0,1],[0,-1,1],[-1,-1,1]],
+              [[1,0,1],[0,-1,1],[1,-1,1]],
+              [[1,0,1],[0,1,1],[1,1,1]],
+              [[-1,0,1],[0,1,1],[-1,1,1]]
+            ]
+          },
+          {
+            dir: [0, 0, -1],
+            shade: 0.84,
+            corners: [[1,0,0],[0,0,0],[0,1,0],[1,1,0]],
+            ao: [
+              [[1,0,-1],[0,-1,-1],[1,-1,-1]],
+              [[-1,0,-1],[0,-1,-1],[-1,-1,-1]],
+              [[-1,0,-1],[0,1,-1],[-1,1,-1]],
+              [[1,0,-1],[0,1,-1],[1,1,-1]]
+            ]
+          },
+          {
+            dir: [1, 0, 0],
+            shade: 0.91,
+            corners: [[1,0,1],[1,0,0],[1,1,0],[1,1,1]],
+            ao: [
+              [[1,0,1],[1,-1,0],[1,-1,1]],
+              [[1,0,-1],[1,-1,0],[1,-1,-1]],
+              [[1,0,-1],[1,1,0],[1,1,-1]],
+              [[1,0,1],[1,1,0],[1,1,1]]
+            ]
+          },
+          {
+            dir: [-1, 0, 0],
+            shade: 0.82,
+            corners: [[0,0,0],[0,0,1],[0,1,1],[0,1,0]],
+            ao: [
+              [[-1,0,-1],[-1,-1,0],[-1,-1,-1]],
+              [[-1,0,1],[-1,-1,0],[-1,-1,1]],
+              [[-1,0,1],[-1,1,0],[-1,1,1]],
+              [[-1,0,-1],[-1,1,0],[-1,1,-1]]
+            ]
+          },
+          {
+            dir: [0, 1, 0],
+            shade: 1.07,
+            corners: [[0,1,1],[1,1,1],[1,1,0],[0,1,0]],
+            ao: [
+              [[-1,1,0],[0,1,1],[-1,1,1]],
+              [[1,1,0],[0,1,1],[1,1,1]],
+              [[1,1,0],[0,1,-1],[1,1,-1]],
+              [[-1,1,0],[0,1,-1],[-1,1,-1]]
+            ]
+          },
+          {
+            dir: [0, -1, 0],
+            shade: 0.68,
+            corners: [[0,0,0],[1,0,0],[1,0,1],[0,0,1]],
+            ao: [
+              [[-1,-1,0],[0,-1,-1],[-1,-1,-1]],
+              [[1,-1,0],[0,-1,-1],[1,-1,-1]],
+              [[1,-1,0],[0,-1,1],[1,-1,1]],
+              [[-1,-1,0],[0,-1,1],[-1,-1,1]]
+            ]
+          }
+        ];
+
+        const aoCurve = [1.0, 0.83, 0.68, 0.54];
+
+        for (let y = 0; y < NY; y++) {
+          const yOff = y * NZ;
+          for (let z = 0; z < NZ; z++) {
+            const rowOff = (yOff + z) * NX;
+            for (let x = 0; x < NX; x++) {
+              const idx = rowOff + x;
+              const t = voxelType[idx];
+              if (t === 0) continue;
+
+              const packed = voxelColor[idx];
+              const cr = ((packed >>> 16) & 255) / 255;
+              const cg = ((packed >>> 8) & 255) / 255;
+              const cb = (packed & 255) / 255;
+
+              const wx = x - ORIGIN_X;
+              const wy = y - ORIGIN_Y;
+              const wz = z - ORIGIN_Z;
+
+              if (t === 1) {
+                for (let f = 0; f < 6; f++) {
+                  const face = faces[f];
+                  const nx = x + face.dir[0];
+                  const ny = y + face.dir[1];
+                  const nz = z + face.dir[2];
+                  if (getVoxelType(nx, ny, nz) === 1) continue;
+
+                  const aoVals = [1, 1, 1, 1];
+                  for (let k = 0; k < 4; k++) {
+                    const a = face.ao[k];
+                    const s1 = getVoxelType(x + a[0][0], y + a[0][1], z + a[0][2]) === 1 ? 1 : 0;
+                    const s2 = getVoxelType(x + a[1][0], y + a[1][1], z + a[1][2]) === 1 ? 1 : 0;
+                    const c1 = (s1 && s2) ? 1 : (getVoxelType(x + a[2][0], y + a[2][1], z + a[2][2]) === 1 ? 1 : 0);
+                    const occ = s1 + s2 + c1;
+                    aoVals[k] = aoCurve[occ];
+
+                    const co = face.corners[k];
+                    solidPos.push(wx + co[0], wy + co[1], wz + co[2]);
+                    solidNorm.push(face.dir[0], face.dir[1], face.dir[2]);
+                    const mult = face.shade * aoVals[k];
+                    solidCol.push(
+                      clamp(cr * mult, 0, 1),
+                      clamp(cg * mult, 0, 1),
+                      clamp(cb * mult, 0, 1)
+                    );
+                  }
+
+                  // Flip quad diagonal to keep ambient occlusion smooth
+                  if (aoVals[0] + aoVals[2] > aoVals[1] + aoVals[3]) {
+                    solidIdx.push(solidV, solidV + 1, solidV + 2, solidV, solidV + 2, solidV + 3);
+                  } else {
+                    solidIdx.push(solidV + 1, solidV + 2, solidV + 3, solidV + 1, solidV + 3, solidV);
+                  }
+                  solidV += 4;
+                }
+              } else if (t === 2) {
+                // Only emit front/back faces of thin glass panes for clean rendering
+                for (let f = 0; f < 2; f++) {
+                  const face = faces[f];
+                  const nx = x + face.dir[0];
+                  const ny = y + face.dir[1];
+                  const nz = z + face.dir[2];
+                  if (getVoxelType(nx, ny, nz) !== 0) continue;
+
+                  for (let k = 0; k < 4; k++) {
+                    const co = face.corners[k];
+                    glassPos.push(wx + co[0], wy + co[1], wz + co[2]);
+                    glassNorm.push(face.dir[0], face.dir[1], face.dir[2]);
+                    glassCol.push(cr, cg, cb);
+                  }
+                  glassIdx.push(glassV, glassV + 1, glassV + 2, glassV, glassV + 2, glassV + 3);
+                  glassV += 4;
+                }
+              }
+            }
+          }
+        }
+
+        const solidGeo = new THREE.BufferGeometry();
+        solidGeo.setAttribute('position', new THREE.Float32BufferAttribute(solidPos, 3));
+        solidGeo.setAttribute('normal', new THREE.Float32BufferAttribute(solidNorm, 3));
+        solidGeo.setAttribute('color', new THREE.Float32BufferAttribute(solidCol, 3));
+        solidGeo.setIndex(solidIdx);
+
+        const solidMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.90,
+          metalness: 0.08
+        });
+        applyInfiniteMistShader(solidMat, mistUniforms);
+
+        const solidMesh = new THREE.Mesh(solidGeo, solidMat);
+        solidMesh.castShadow = true;
+        solidMesh.receiveShadow = true;
+
+        const glassGeo = new THREE.BufferGeometry();
+        glassGeo.setAttribute('position', new THREE.Float32BufferAttribute(glassPos, 3));
+        glassGeo.setAttribute('normal', new THREE.Float32BufferAttribute(glassNorm, 3));
+        glassGeo.setAttribute('color', new THREE.Float32BufferAttribute(glassCol, 3));
+        glassGeo.setIndex(glassIdx);
+
+        const glassMat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: 0.28,
+          metalness: 0.15,
+          transparent: true,
+          opacity: 0.44,
+          depthWrite: false
+        });
+        applyInfiniteMistShader(glassMat, mistUniforms);
+
+        const glassMesh = new THREE.Mesh(glassGeo, glassMat);
+        return { solidMesh: solidMesh, glassMesh: glassMesh };
+      }
+
+      // =========================================================================
+      // 6. VOLUMETRIC DRIFTING MIST CLOUDS (LOWER ABYSS & INFINITE SIDES)
+      // =========================================================================
+      function buildMistLayer(scene) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 128;
+        canvas.height = 128;
+        const ctx = canvas.getContext('2d');
+        const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 64);
+        grad.addColorStop(0.0, 'rgba(54, 66, 74, 0.56)');
+        grad.addColorStop(0.42, 'rgba(38, 47, 54, 0.30)');
+        grad.addColorStop(0.76, 'rgba(25, 32, 38, 0.12)');
+        grad.addColorStop(1.0, 'rgba(25, 32, 38, 0.0)');
+        ctx.fillStyle = grad;
+        ctx.fillRect(0, 0, 128, 128);
+
+        const tex = new THREE.CanvasTexture(canvas);
+        const sprites = [];
+
+        // Lower abyss mist banks
+        for (let i = 0; i < 24; i++) {
+          const mat = new THREE.SpriteMaterial({
+            map: tex,
+            transparent: true,
+            opacity: 0.44 + hash3(i, 3, 9) * 0.28,
+            depthWrite: false
+          });
+          const sp = new THREE.Sprite(mat);
+          const bx = lerp(-155, 155, hash3(i, 1, 2));
+          const by = lerp(-102, -38, hash3(i, 4, 5));
+          const bz = lerp(12, 118, hash3(i, 6, 7));
+          const scale = lerp(95, 175, hash3(i, 8, 9));
+          sp.position.set(bx, by, bz);
+          sp.scale.set(scale * 1.45, scale * 0.72, 1);
+          sp.userData = {
+            baseX: bx,
+            baseY: by,
+            ampX: 8 + hash3(i, 11, 12) * 14,
+            ampY: 2 + hash3(i, 13, 14) * 4,
+            speed: 0.14 + hash3(i, 15, 16) * 0.18,
+            phase: hash3(i, 17, 18) * Math.PI * 2
+          };
+          scene.add(sp);
+          sprites.push(sp);
+        }
+
+        // Left & right side mist curtains swallowing the infinite facade
+        for (let side = -1; side <= 1; side += 2) {
+          for (let i = 0; i < 10; i++) {
+            const mat = new THREE.SpriteMaterial({
+              map: tex,
+              transparent: true,
+              opacity: 0.42 + hash3(i, side + 5, 2) * 0.24,
+              depthWrite: false
+            });
+            const sp = new THREE.Sprite(mat);
+            const bx = side * lerp(108, 152, hash3(i, side + 2, 7));
+            const by = lerp(-68, 108, hash3(i, side + 4, 9));
+            const bz = lerp(8, 72, hash3(i, side + 6, 11));
+            const scale = lerp(92, 155, hash3(i, side + 8, 13));
+            sp.position.set(bx, by, bz);
+            sp.scale.set(scale * 0.95, scale * 1.25, 1);
+            sp.userData = {
+              baseX: bx,
+              baseY: by,
+              ampX: 5 + hash3(i, side + 9, 3) * 8,
+              ampY: 4 + hash3(i, side + 10, 4) * 7,
+              speed: 0.12 + hash3(i, side + 11, 5) * 0.16,
+              phase: hash3(i, side + 12, 6) * Math.PI * 2
+            };
+            scene.add(sp);
+            sprites.push(sp);
+          }
+        }
+
+        return sprites;
+      }
+
+      // =========================================================================
+      // 7B. SHARED VOXEL CHARACTER BUILDER & HORROR SPIDER-CRAWLER
+      // =========================================================================
+      function buildVoxelPartMesh(cells, pivotX, pivotY, pivotZ, voxSize, matOpts) {
+        const s = voxSize || 0.52;
+        const map = new Map();
+        for (let i = 0; i < cells.length; i++) {
+          const c = cells[i];
+          map.set(c[0] + ',' + c[1] + ',' + c[2], c);
+        }
+
+        const pos = [];
+        const norm = [];
+        const col = [];
+        const idx = [];
+        let vCount = 0;
+
+        const partFaces = [
+          { d: [0, 0, 1],  c: [[0,0,1],[1,0,1],[1,1,1],[0,1,1]], s: 1.00 },
+          { d: [0, 0, -1], c: [[1,0,0],[0,0,0],[0,1,0],[1,1,0]], s: 0.86 },
+          { d: [1, 0, 0],  c: [[1,0,1],[1,0,0],[1,1,0],[1,1,1]], s: 0.92 },
+          { d: [-1, 0, 0], c: [[0,0,0],[0,0,1],[0,1,1],[0,1,0]], s: 0.84 },
+          { d: [0, 1, 0],  c: [[0,1,1],[1,1,1],[1,1,0],[0,1,0]], s: 1.06 },
+          { d: [0, -1, 0], c: [[0,0,0],[1,0,0],[1,0,1],[0,0,1]], s: 0.70 }
+        ];
+
+        for (let i = 0; i < cells.length; i++) {
+          const cell = cells[i];
+          const gx = cell[0], gy = cell[1], gz = cell[2];
+          const cr = cell[3] / 255;
+          const cg = cell[4] / 255;
+          const cb = cell[5] / 255;
+
+          for (let f = 0; f < 6; f++) {
+            const pf = partFaces[f];
+            if (map.has((gx + pf.d[0]) + ',' + (gy + pf.d[1]) + ',' + (gz + pf.d[2]))) continue;
+
+            for (let k = 0; k < 4; k++) {
+              const co = pf.c[k];
+              pos.push(
+                (gx + co[0] - pivotX) * s,
+                (gy + co[1] - pivotY) * s,
+                (gz + co[2] - pivotZ) * s
+              );
+              norm.push(pf.d[0], pf.d[1], pf.d[2]);
+              col.push(
+                clamp(cr * pf.s, 0, 1),
+                clamp(cg * pf.s, 0, 1),
+                clamp(cb * pf.s, 0, 1)
+              );
+            }
+            idx.push(vCount, vCount + 1, vCount + 2, vCount, vCount + 2, vCount + 3);
+            vCount += 4;
+          }
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+        geo.setIndex(idx);
+
+        const opts = matOpts || {};
+        const mat = new THREE.MeshStandardMaterial({
+          vertexColors: true,
+          roughness: opts.roughness !== undefined ? opts.roughness : 0.86,
+          metalness: opts.metalness !== undefined ? opts.metalness : 0.04
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        return mesh;
+      }
+
+      function createCageCrawler(scene) {
+        const CV = 0.52; // Fine sub-voxel size for eerie anatomical detail
+        const SKIN_MAT = { roughness: 0.66, metalness: 0.05 };
+        const HAIR_MAT = { roughness: 0.34, metalness: 0.08 };
+
+        // Terrifying corpse-pale skin keeping the same pale base tone, enriched with
+        // cyanotic bruising, dark spider-veins, scraped dirt/soot smears & clammy pallor
+        function paleSkin(x, y, z, grime) {
+          const n = hash3(x * 3 + 11, y * 5 + 7, z * 7 + 3);
+          const blotch = fbm2(x * 0.42 + z * 0.28 + 13.1, y * 0.36 + 7.7);
+          const veinNoise = Math.abs(fbm2(x * 0.65 + y * 0.22 + 3.4, y * 0.58 - z * 0.31 + 19.2) - 0.49);
+          const vein = veinNoise < 0.048 ? (1.0 - veinNoise / 0.048) * 0.42 : 0;
+
+          // Smeared grime & dried soot (heavier on extremities/joints, like scraped skin)
+          const scrapePatch = blotch < 0.38 ? (0.38 - blotch) * 1.45 : 0;
+          const dirt = clamp((grime || 0) * 0.95 + scrapePatch + (n < 0.20 ? 0.24 : 0), 0, 0.78);
+
+          // Subtle livid bluish-violet mottling around hollow areas
+          const bruise = blotch > 0.64 ? (blotch - 0.64) * 0.95 : 0;
+
+          // Preserve the same pale dead-white base color (~198-206)
+          const base = 200 + (n - 0.5) * 26;
+          const r = base * (1 - dirt * 0.64 - bruise * 0.28 - vein * 0.52);
+          const g = (base + 3) * (1 - dirt * 0.63 - bruise * 0.24 - vein * 0.44);
+          const b = (base + 8) * (1 - dirt * 0.56 - bruise * 0.08 - vein * 0.32);
+          return [r, g, b];
+        }
+
+        function shroudColor(x, y, z, stain) {
+          const n = hash3(x * 5 + 19, y * 3 + 23, z * 7 + 5);
+          const mildew = fbm2(x * 0.32 + 5.2, y * 0.32 + z * 0.25);
+          const s = clamp((stain || 0) + (mildew < 0.44 ? (0.44 - mildew) * 1.15 : 0) + (n < 0.24 ? 0.22 : 0), 0, 0.80);
+          const base = 178 + (n - 0.5) * 24;
+          return [
+            base * (1 - s * 0.58),
+            (base - 1) * (1 - s * 0.54),
+            (base - 7) * (1 - s * 0.52)
+          ];
+        }
+
+        function hairColor(x, y, z) {
+          const n = hash3(x * 7 + 1, y * 11 + 3, z * 13 + 5);
+          const v = 6 + n * 14;
+          return [v, v + 1, v + 4];
+        }
+
+        // --- Build Contorted Pelvis / Tattered Lower Shroud ---
+        function createPelvisMesh() {
+          const cells = [];
+          for (let x = -3; x <= 3; x++) {
+            for (let y = -2; y <= 2; y++) {
+              for (let z = -3; z <= 2; z++) {
+                const d = (x * x) / 11 + (y * y) / 5.5 + (z * z) / 10;
+                if (d <= 1.05) {
+                  const isCloth = (y >= -1 || z >= -2);
+                  const c = isCloth ? shroudColor(x, y, z, (y === -2 ? 0.45 : 0.14)) : paleSkin(x, y, z, 0.30);
+                  cells.push([x, y, z, c[0], c[1], c[2]]);
+                }
+              }
+            }
+          }
+          // Ragged hanging shroud tatters on hips/back
+          const rags = [
+            [-3, -2, -2], [-3, -3, -2], [-2, -3, -3], [0, -3, -3],
+            [2, -3, -2], [3, -2, -1], [3, -3, -1], [-1, 2, -2], [1, 2, -1]
+          ];
+          for (let i = 0; i < rags.length; i++) {
+            const r = rags[i];
+            const c = shroudColor(r[0], r[1], r[2], 0.44);
+            cells.push([r[0], r[1], r[2], c[0], c[1], c[2]]);
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, SKIN_MAT);
+        }
+
+        // --- Build Emaciated Arched Upper Torso & Ribcage ---
+        function createChestMesh() {
+          const cells = [];
+          for (let x = -3; x <= 3; x++) {
+            for (let y = -2; y <= 2; y++) {
+              for (let z = 0; z <= 6; z++) {
+                const w = z >= 4 ? 3.2 : (z <= 1 ? 2.1 : 2.6);
+                const h = z >= 4 ? 2.1 : 1.7;
+                const d = (x * x) / (w * w) + (y * y) / (h * h);
+                if (d <= 1.02) {
+                  const isSpine = (Math.abs(x) === 0 && y >= 1 && z % 2 === 1);
+                  const isRibHollow = (Math.abs(x) >= 2 && z >= 2 && z <= 5 && z % 2 === 0);
+                  const isShroud = (z <= 4 && (Math.abs(x) >= 1 || y <= 0));
+                  const c = isSpine
+                    ? paleSkin(x, y, z, 0.46)
+                    : (isShroud
+                      ? shroudColor(x, y, z, 0.26)
+                      : paleSkin(x, y, z, isRibHollow ? 0.44 : 0.20));
+                  cells.push([x, y, z, c[0], c[1], c[2]]);
+                }
+              }
+            }
+          }
+          const bones = [[-3, 1, 5], [3, 1, 5], [-3, 0, 5], [3, 0, 5], [0, 2, 2], [0, 2, 4]];
+          for (let i = 0; i < bones.length; i++) {
+            const b = bones[i];
+            const c = paleSkin(b[0], b[1], b[2], 0.35);
+            cells.push([b[0], b[1], b[2], c[0], c[1], c[2]]);
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, SKIN_MAT);
+        }
+
+        // --- Build Head Completely Shrouded by Thick Wet Black Hair Curtain ---
+        //     No weird exposed face/eyes: the entire front face is veiled by matted black hair
+        function createHeadMesh() {
+          const cells = [];
+          // Core skull volume & deep dark hair-shadow interior
+          for (let x = -2; x <= 2; x++) {
+            for (let y = -2; y <= 3; y++) {
+              for (let z = -2; z <= 2; z++) {
+                const d = (x * x) / 6.4 + ((y - 0.25) * (y - 0.25)) / 8.4 + (z * z) / 6.4;
+                if (d > 1.05) continue;
+                // Only deep pitch-shadowed recess underneath, fully encased in wet black hair
+                const isDeepShadow = (z === 1 && Math.abs(x) <= 1 && y <= 0);
+                const c = isDeepShadow ? [9, 10, 13] : hairColor(x, y, z);
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          // Full front hair veil cascading straight down over the entire face & past the chin
+          for (let x = -2; x <= 2; x++) {
+            const strandLen = (x === 0) ? -4 : (Math.abs(x) === 1 ? -3 : -2);
+            for (let y = strandLen; y <= 2; y++) {
+              if (Math.abs(x) === 2 && y === 2) continue;
+              const c = hairColor(x, y, 2);
+              cells.push([x, y, 2, c[0], c[1], c[2]]);
+              // Thick layered front bangs in front of eyes/nose
+              if (y >= -2 && y <= 1 && Math.abs(x) <= 1) {
+                const c2 = hairColor(x, y, 3);
+                cells.push([x, y, 3, c2[0], c2[1], c2[2]]);
+              }
+            }
+          }
+          // Side & crown volume locks wrapping seamlessly around the head
+          const wrapLocks = [
+            [-2, -2, 1], [-2, -1, 1], [-2, 0, 1], [-2, 1, 1], [-2, 2, 1],
+            [ 2, -2, 1], [ 2, -1, 1], [ 2, 0, 1], [ 2, 1, 1], [ 2, 2, 1],
+            [-2, -2, 0], [-2, -1, 0], [-2, 2, 0], [ 2, -2, 0], [ 2, -1, 0], [ 2, 2, 0],
+            [-2, 2, -1], [ 2, 2, -1], [-1, 3, 0], [ 0, 3, 0], [ 1, 3, 0],
+            [-1, 3, -1], [ 0, 3, -1], [ 1, 3, -1], [-1, 2, -2], [ 0, 2, -2], [ 1, 2, -2],
+            [-1, 3, 1], [ 0, 3, 1], [ 1, 3, 1]
+          ];
+          for (let i = 0; i < wrapLocks.length; i++) {
+            const b = wrapLocks[i];
+            const c = hairColor(b[0], b[1], b[2]);
+            cells.push([b[0], b[1], b[2], c[0], c[1], c[2]]);
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.5, 0.5, CV, HAIR_MAT);
+        }
+
+        // --- Build Articulated Hair Lock Segment (extends along local -Y) ---
+        function createHairSegMesh(lenVoxels, widthVoxels, thickVoxels, isTip) {
+          const cells = [];
+          const xMin = -Math.floor(widthVoxels / 2);
+          const xMax = xMin + widthVoxels - 1;
+          const zMin = -Math.floor(thickVoxels / 2);
+          const zMax = zMin + thickVoxels - 1;
+          for (let y = 0; y < lenVoxels; y++) {
+            for (let x = xMin; x <= xMax; x++) {
+              for (let z = zMin; z <= zMax; z++) {
+                if (isTip && y === lenVoxels - 1 && (x !== 0 || z !== 0)) continue;
+                const c = hairColor(x, -y, z);
+                cells.push([x, -y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 1.0, 0.5, CV, HAIR_MAT);
+        }
+
+        // --- Build Gaunt Voxel Limb Bone Segment (extends along local +Y) ---
+        function createLimbSegMesh(lenVoxels, thick, isLeg, isUpper) {
+          const cells = [];
+          for (let y = 0; y < lenVoxels; y++) {
+            const t = y / Math.max(lenVoxels - 1, 1);
+            const jointBulge = (t < 0.18 || t > 0.84) ? 0.35 : 0;
+            const rad = (thick + jointBulge) * (isUpper ? lerp(1.08, 0.85, t) : lerp(0.92, 0.68, t));
+            const rInt = Math.ceil(rad);
+            for (let x = -rInt; x <= rInt; x++) {
+              for (let z = -rInt; z <= rInt; z++) {
+                if (Math.hypot(x, z) > rad + 0.15) continue;
+                const scraped = (isLeg && !isUpper && t > 0.38) ? 0.46 : (t > 0.72 || t < 0.16 ? 0.40 : 0.18);
+                const c = paleSkin(x, y, z, scraped);
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, CV, SKIN_MAT);
+        }
+
+        // --- Build Gnarled Splayed Voxel Hand / Clawed Foot ---
+        function createExtremityMesh(isHand) {
+          const cells = [];
+          for (let x = -1; x <= 1; x++) {
+            for (let z = -1; z <= 1; z++) {
+              const c = paleSkin(x, 0, z, 0.48);
+              cells.push([x, 0, z, c[0], c[1], c[2]]);
+            }
+          }
+          const digits = isHand
+            ? [[-2, 0, 2], [-2, 0, 3], [-1, 0, 2], [-1, 0, 3], [-1, 0, 4], [0, 0, 2], [0, 0, 3], [0, 0, 4], [1, 0, 2], [1, 0, 3], [2, 0, 1], [2, 0, 2]]
+            : [[-1, 0, 2], [-1, 0, 3], [0, 0, 2], [0, 0, 3], [1, 0, 2], [1, 0, 3], [0, 0, -2]];
+          for (let i = 0; i < digits.length; i++) {
+            const d = digits[i];
+            const c = paleSkin(d[0], d[1], d[2], 0.58);
+            cells.push([d[0], d[1], d[2], c[0], c[1], c[2]]);
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, CV, SKIN_MAT);
+        }
+
+        // =====================================================================
+        // Assemble Articulated Hierarchy
+        // =====================================================================
+        const rootGroup = new THREE.Group();
+        scene.add(rootGroup);
+
+        const bodyPivot = new THREE.Group();
+        rootGroup.add(bodyPivot);
+
+        const pelvisMesh = createPelvisMesh();
+        pelvisMesh.position.set(0, 0.65, -2.1);
+        bodyPivot.add(pelvisMesh);
+
+        const chestGroup = new THREE.Group();
+        chestGroup.position.set(0, 0.15, -0.5);
+        bodyPivot.add(chestGroup);
+
+        const chestMesh = createChestMesh();
+        chestGroup.add(chestMesh);
+
+        const neckGroup = new THREE.Group();
+        neckGroup.position.set(0, -0.35, 3.6);
+        chestGroup.add(neckGroup);
+
+        const headGroup = new THREE.Group();
+        neckGroup.add(headGroup);
+
+        const headMesh = createHeadMesh();
+        headGroup.add(headMesh);
+
+        // Layered horror hair: eerie floating tendrils + full dark front bangs veiling her face
+        const hairAnchors = [
+          { x: 0.0,   y: 1.45, z: -0.95, w: 2, segs: 5, len: 3, mode: 'float', side:  0.00, lift: 0.78, back: 1.00, phase: 0.2 },
+          { x: -0.85, y: 1.35, z: -0.85, w: 2, segs: 5, len: 3, mode: 'float', side: -0.55, lift: 0.68, back: 0.92, phase: 1.1 },
+          { x:  0.85, y: 1.35, z: -0.85, w: 2, segs: 5, len: 3, mode: 'float', side:  0.55, lift: 0.68, back: 0.92, phase: 2.3 },
+          { x: -1.35, y: 1.05, z: -0.25, w: 2, segs: 5, len: 3, mode: 'float', side: -0.95, lift: 0.56, back: 0.68, phase: 3.1 },
+          { x:  1.35, y: 1.05, z: -0.25, w: 2, segs: 5, len: 3, mode: 'float', side:  0.95, lift: 0.56, back: 0.68, phase: 4.0 },
+          { x: -1.25, y: 1.20, z:  0.45, w: 1, segs: 5, len: 3, mode: 'float', side: -1.05, lift: 0.45, back: 0.42, phase: 1.7 },
+          { x:  1.25, y: 1.20, z:  0.45, w: 1, segs: 5, len: 3, mode: 'float', side:  1.05, lift: 0.45, back: 0.42, phase: 5.1 },
+          { x:  0.0,  y: 1.50, z:  0.15, w: 2, segs: 4, len: 3, mode: 'float', side:  0.12, lift: 0.92, back: 0.72, phase: 2.8 },
+          { x: -1.15, y: 0.95, z:  0.95, w: 1, segs: 4, len: 3, mode: 'hang',  side: -0.52, lift: 0.25, back: 0.15, phase: 0.7 },
+          { x:  1.15, y: 0.95, z:  0.95, w: 1, segs: 4, len: 3, mode: 'hang',  side:  0.52, lift: 0.25, back: 0.15, phase: 3.6 },
+          { x: -0.52, y: 1.15, z:  1.25, w: 1, segs: 4, len: 3, mode: 'hang',  side: -0.20, lift: 0.22, back: 0.02, phase: 4.9 },
+          { x:  0.48, y: 1.15, z:  1.25, w: 1, segs: 4, len: 3, mode: 'hang',  side:  0.18, lift: 0.22, back: 0.02, phase: 2.0 }
+        ];
+
+        const hairChains = [];
+        for (let i = 0; i < hairAnchors.length; i++) {
+          const ha = hairAnchors[i];
+          let parentNode = headGroup;
+          const segNodes = [];
+          const segStep = (ha.len - 0.35) * CV;
+          for (let s = 0; s < ha.segs; s++) {
+            const pivot = new THREE.Group();
+            if (s === 0) {
+              pivot.position.set(ha.x, ha.y, ha.z);
+            } else {
+              pivot.position.set(0, -segStep, 0);
+            }
+            const segW = s >= ha.segs - 2 ? 1 : ha.w;
+            const segMesh = createHairSegMesh(ha.len, segW, 1, s === ha.segs - 1);
+            pivot.add(segMesh);
+            parentNode.add(pivot);
+            segNodes.push(pivot);
+            parentNode = pivot;
+          }
+          hairChains.push({
+            nodes: segNodes,
+            segStep: segStep,
+            mode: ha.mode,
+            side: ha.side,
+            lift: ha.lift,
+            back: ha.back,
+            phase: ha.phase
+          });
+        }
+
+        // Four Spider-Bent Contorted IK Limbs (2 arms + 2 high-kneed legs)
+        const ARM_U_VOX = 11;
+        const ARM_L_VOX = 11;
+        const LEG_U_VOX = 13;
+        const LEG_L_VOX = 13;
+
+        const limbSpecs = [
+          {
+            isArm: true, pair: 0, side: -1,
+            localRoot: new THREE.Vector3(-1.85, -0.15, 2.75),
+            restSide: -6.2, restFwd: 5.4,
+            L1: ARM_U_VOX * CV, L2: ARM_L_VOX * CV,
+            poleUp: 1.55, poleOut: 1.15, poleFwd: -0.25,
+            uVox: ARM_U_VOX, lVox: ARM_L_VOX, thick: 1.1
+          },
+          {
+            isArm: true, pair: 1, side: 1,
+            localRoot: new THREE.Vector3(1.85, -0.15, 2.75),
+            restSide: 6.2, restFwd: 5.4,
+            L1: ARM_U_VOX * CV, L2: ARM_L_VOX * CV,
+            poleUp: 1.55, poleOut: 1.15, poleFwd: -0.25,
+            uVox: ARM_U_VOX, lVox: ARM_L_VOX, thick: 1.1
+          },
+          {
+            isArm: false, pair: 1, side: -1,
+            localRoot: new THREE.Vector3(-1.65, 0.45, -2.55),
+            restSide: -7.2, restFwd: -3.2,
+            L1: LEG_U_VOX * CV, L2: LEG_L_VOX * CV,
+            poleUp: 1.95, poleOut: 1.35, poleFwd: 0.35,
+            uVox: LEG_U_VOX, lVox: LEG_L_VOX, thick: 1.35
+          },
+          {
+            isArm: false, pair: 0, side: 1,
+            localRoot: new THREE.Vector3(1.65, 0.45, -2.55),
+            restSide: 7.2, restFwd: -3.2,
+            L1: LEG_U_VOX * CV, L2: LEG_L_VOX * CV,
+            poleUp: 1.95, poleOut: 1.35, poleFwd: 0.35,
+            uVox: LEG_U_VOX, lVox: LEG_L_VOX, thick: 1.35
+          }
+        ];
+
+        const limbs = [];
+        for (let i = 0; i < limbSpecs.length; i++) {
+          const sp = limbSpecs[i];
+          const upper = createLimbSegMesh(sp.uVox, sp.thick, !sp.isArm, true);
+          const lower = createLimbSegMesh(sp.lVox, sp.thick * 0.85, !sp.isArm, false);
+          const hand = createExtremityMesh(sp.isArm);
+          scene.add(upper, lower, hand);
+
+          limbs.push({
+            spec: sp,
+            upper: upper,
+            lower: lower,
+            hand: hand,
+            stepping: false,
+            stepT: 0,
+            stepDur: 0.25,
+            footPos: new THREE.Vector3(),
+            footNormal: new THREE.Vector3(0, 0, 1),
+            stepStartPos: new THREE.Vector3(),
+            stepStartNormal: new THREE.Vector3(0, 0, 1),
+            stepTargetPos: new THREE.Vector3(),
+            stepTargetNormal: new THREE.Vector3(0, 0, 1)
+          });
+        }
+
+        // =====================================================================
+        // Exterior Cage Surface Geometry & Corner-Folding Math
+        // =====================================================================
+        const CAGE_X_MIN = -29.0;
+        const CAGE_X_MAX = 29.0;
+        const CAGE_Z_MIN = 10.0;
+        const CAGE_Z_MAX = 83.0;
+        const CAGE_Y_MAX = 96.0;
+
+        const FACE_NORMALS = {
+          FRONT: new THREE.Vector3(0, 0, 1),
+          LEFT:  new THREE.Vector3(-1, 0, 0),
+          RIGHT: new THREE.Vector3(1, 0, 0),
+          TOP:   new THREE.Vector3(0, 1, 0)
+        };
+
+        function getLeftMinY(z) {
+          if (z >= 57) return 44.0;
+          const t = clamp((z - 1) / 56, 0, 1);
+          return lerp(15.0, 44.0, t);
+        }
+
+        function getRightMinY(z) {
+          if (z >= 57) return 44.0;
+          const t = clamp((z - 1) / 56, 0, 1);
+          return lerp(73.0, 44.0, t);
+        }
+
+        // Folds any 3D point overflowing a 90° cage corner cleanly onto the adjacent exterior face
+        function foldPointOntoCage(p, face, outPos, outNormal) {
+          let newFace = face;
+          let x = p.x, y = p.y, z = p.z;
+
+          if (face === 'FRONT') {
+            if (y > CAGE_Y_MAX) {
+              newFace = 'TOP';
+              z = clamp(CAGE_Z_MAX - (y - CAGE_Y_MAX), CAGE_Z_MIN, CAGE_Z_MAX);
+              y = CAGE_Y_MAX;
+              x = clamp(x, CAGE_X_MIN, CAGE_X_MAX);
+            } else if (x < CAGE_X_MIN) {
+              newFace = 'LEFT';
+              z = clamp(CAGE_Z_MAX - (CAGE_X_MIN - x), CAGE_Z_MIN, CAGE_Z_MAX);
+              x = CAGE_X_MIN;
+              y = clamp(y, getLeftMinY(z), CAGE_Y_MAX);
+            } else if (x > CAGE_X_MAX) {
+              newFace = 'RIGHT';
+              z = clamp(CAGE_Z_MAX - (x - CAGE_X_MAX), CAGE_Z_MIN, CAGE_Z_MAX);
+              x = CAGE_X_MAX;
+              y = clamp(y, getRightMinY(z), CAGE_Y_MAX);
+            } else {
+              z = CAGE_Z_MAX;
+              x = clamp(x, CAGE_X_MIN, CAGE_X_MAX);
+              y = clamp(y, 43.0, CAGE_Y_MAX);
+            }
+          } else if (face === 'LEFT') {
+            if (y > CAGE_Y_MAX) {
+              newFace = 'TOP';
+              x = clamp(CAGE_X_MIN + (y - CAGE_Y_MAX), CAGE_X_MIN, CAGE_X_MAX);
+              y = CAGE_Y_MAX;
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+            } else if (z > CAGE_Z_MAX) {
+              newFace = 'FRONT';
+              x = clamp(CAGE_X_MIN + (z - CAGE_Z_MAX), CAGE_X_MIN, CAGE_X_MAX);
+              z = CAGE_Z_MAX;
+              y = clamp(y, 43.0, CAGE_Y_MAX);
+            } else {
+              x = CAGE_X_MIN;
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+              y = clamp(y, getLeftMinY(z), CAGE_Y_MAX);
+            }
+          } else if (face === 'RIGHT') {
+            if (y > CAGE_Y_MAX) {
+              newFace = 'TOP';
+              x = clamp(CAGE_X_MAX - (y - CAGE_Y_MAX), CAGE_X_MIN, CAGE_X_MAX);
+              y = CAGE_Y_MAX;
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+            } else if (z > CAGE_Z_MAX) {
+              newFace = 'FRONT';
+              x = clamp(CAGE_X_MAX - (z - CAGE_Z_MAX), CAGE_X_MIN, CAGE_X_MAX);
+              z = CAGE_Z_MAX;
+              y = clamp(y, 43.0, CAGE_Y_MAX);
+            } else {
+              x = CAGE_X_MAX;
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+              y = clamp(y, getRightMinY(z), CAGE_Y_MAX);
+            }
+          } else {
+            // TOP
+            if (z > CAGE_Z_MAX) {
+              newFace = 'FRONT';
+              y = clamp(CAGE_Y_MAX - (z - CAGE_Z_MAX), 43.0, CAGE_Y_MAX);
+              z = CAGE_Z_MAX;
+              x = clamp(x, CAGE_X_MIN, CAGE_X_MAX);
+            } else if (x < CAGE_X_MIN) {
+              newFace = 'LEFT';
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+              y = clamp(CAGE_Y_MAX - (CAGE_X_MIN - x), getLeftMinY(z), CAGE_Y_MAX);
+              x = CAGE_X_MIN;
+            } else if (x > CAGE_X_MAX) {
+              newFace = 'RIGHT';
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+              y = clamp(CAGE_Y_MAX - (x - CAGE_X_MAX), getRightMinY(z), CAGE_Y_MAX);
+              x = CAGE_X_MAX;
+            } else {
+              y = CAGE_Y_MAX;
+              x = clamp(x, CAGE_X_MIN, CAGE_X_MAX);
+              z = clamp(z, CAGE_Z_MIN, CAGE_Z_MAX);
+            }
+          }
+
+          outPos.set(x, y, z);
+          outNormal.copy(FACE_NORMALS[newFace]);
+          return newFace;
+        }
+
+        // =====================================================================
+        // Patrol State Machine Across Front, Left Side, Right Side & Roof
+        // =====================================================================
+        let currentFace = 'FRONT';
+        const surfPos = new THREE.Vector3(-12, 74, CAGE_Z_MAX);
+        const surfForward = new THREE.Vector3(0.65, 0.76, 0).normalize();
+        const visualNormal = FACE_NORMALS.FRONT.clone();
+        const visualForward = surfForward.clone();
+        const bodyWorldPos = new THREE.Vector3();
+        const prevBodyWorldPos = new THREE.Vector3();
+        const bodyVel = new THREE.Vector3();
+
+        let goalPos = new THREE.Vector3(6, 98, CAGE_Z_MAX);
+        let hopsOnFace = 0;
+        let rngSeed = 17;
+
+        function nextRand() {
+          rngSeed = (Math.imul(rngSeed, 1664525) + 1013904223) >>> 0;
+          return rngSeed / 4294967295;
+        }
+
+        function pickNextGoal(forceInterior) {
+          const wantCross = !forceInterior && (hopsOnFace >= 1 && nextRand() < 0.68);
+
+          if (currentFace === 'FRONT') {
+            if (wantCross) {
+              const r = nextRand();
+              if (r < 0.40) {
+                goalPos.set(lerp(-20, 20, nextRand()), CAGE_Y_MAX + 6, CAGE_Z_MAX);
+              } else if (r < 0.72) {
+                goalPos.set(CAGE_X_MIN - 6, lerp(52, 86, nextRand()), CAGE_Z_MAX);
+              } else {
+                goalPos.set(CAGE_X_MAX + 6, lerp(52, 86, nextRand()), CAGE_Z_MAX);
+              }
+            } else {
+              goalPos.set(lerp(-22, 22, nextRand()), lerp(50, 88, nextRand()), CAGE_Z_MAX);
+            }
+          } else if (currentFace === 'LEFT') {
+            if (wantCross) {
+              if (nextRand() < 0.52) {
+                goalPos.set(CAGE_X_MIN, CAGE_Y_MAX + 6, lerp(20, 74, nextRand()));
+              } else {
+                goalPos.set(CAGE_X_MIN, lerp(52, 86, nextRand()), CAGE_Z_MAX + 6);
+              }
+            } else {
+              const gz = lerp(18, 74, nextRand());
+              const gy = lerp(getLeftMinY(gz) + 5, 88, nextRand());
+              goalPos.set(CAGE_X_MIN, gy, gz);
+            }
+          } else if (currentFace === 'RIGHT') {
+            if (wantCross) {
+              if (nextRand() < 0.52) {
+                goalPos.set(CAGE_X_MAX, CAGE_Y_MAX + 6, lerp(20, 74, nextRand()));
+              } else {
+                goalPos.set(CAGE_X_MAX, lerp(52, 86, nextRand()), CAGE_Z_MAX + 6);
+              }
+            } else {
+              const gz = lerp(18, 74, nextRand());
+              const gy = lerp(getRightMinY(gz) + 5, 89, nextRand());
+              goalPos.set(CAGE_X_MAX, gy, gz);
+            }
+          } else {
+            if (wantCross) {
+              const r = nextRand();
+              if (r < 0.40) {
+                goalPos.set(lerp(-20, 20, nextRand()), CAGE_Y_MAX, CAGE_Z_MAX + 6);
+              } else if (r < 0.70) {
+                goalPos.set(CAGE_X_MIN - 6, CAGE_Y_MAX, lerp(22, 74, nextRand()));
+              } else {
+                goalPos.set(CAGE_X_MAX + 6, CAGE_Y_MAX, lerp(22, 74, nextRand()));
+              }
+            } else {
+              goalPos.set(lerp(-21, 21, nextRand()), CAGE_Y_MAX, lerp(18, 74, nextRand()));
+            }
+          }
+        }
+
+        let mood = 'stalk';
+        let moodTimer = 3.2;
+        let twitchTimer = 1.4;
+        let twitchPower = 0.0;
+        let twitchDirX = 0, twitchDirY = 0, twitchDirZ = 0;
+
+        // Scratch objects to avoid per-frame allocations
+        const tmpV1 = new THREE.Vector3();
+        const tmpV2 = new THREE.Vector3();
+        const tmpV3 = new THREE.Vector3();
+        const tmpV4 = new THREE.Vector3();
+        const tmpV5 = new THREE.Vector3();
+        const tmpJoint = new THREE.Vector3();
+        const tmpRight = new THREE.Vector3();
+        const tmpUp = new THREE.Vector3();
+        const tmpMat = new THREE.Matrix4();
+        const tmpQuat = new THREE.Quaternion();
+        const tmpQuat2 = new THREE.Quaternion();
+        const hStart = new THREE.Vector3();
+        const hEnd = new THREE.Vector3();
+        const hMid = new THREE.Vector3();
+        const hDir = new THREE.Vector3();
+        const hDelta = new THREE.Vector3();
+        const hHeadPos = new THREE.Vector3();
+        const hChestPos = new THREE.Vector3();
+        const hPelvisPos = new THREE.Vector3();
+        const hLocalChest = new THREE.Vector3(0, 0.1, 1.9);
+        const WORLD_DOWN = new THREE.Vector3(0, -1, 0);
+        const LOCAL_DOWN = new THREE.Vector3(0, -1, 0);
+        const X_AXIS = new THREE.Vector3(1, 0, 0);
+
+        function alignSegment(mesh, fromPos, toPos, poleHint) {
+          tmpV1.subVectors(toPos, fromPos);
+          const len = tmpV1.length();
+          if (len < 1e-4) return;
+          tmpV1.divideScalar(len);
+
+          tmpV2.crossVectors(tmpV1, poleHint);
+          if (tmpV2.lengthSq() < 1e-5) {
+            tmpV2.crossVectors(tmpV1, X_AXIS);
+            if (tmpV2.lengthSq() < 1e-5) tmpV2.set(0, 0, 1);
+          }
+          tmpV2.normalize();
+          tmpV3.crossVectors(tmpV2, tmpV1).normalize();
+
+          tmpMat.makeBasis(tmpV2, tmpV1, tmpV3);
+          mesh.position.copy(fromPos);
+          mesh.quaternion.setFromRotationMatrix(tmpMat);
+        }
+
+        function solve2BoneIK(rootPos, targetPos, poleDir, L1, L2, outJoint) {
+          tmpV1.subVectors(targetPos, rootPos);
+          const rawDist = tmpV1.length();
+          if (rawDist < 1e-4) {
+            outJoint.copy(rootPos).addScaledVector(poleDir, L1);
+            return;
+          }
+          tmpV1.divideScalar(rawDist);
+          const d = clamp(rawDist, Math.abs(L1 - L2) + 0.08, L1 + L2 - 0.06);
+          const cosA = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+          const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+          tmpV2.copy(poleDir).addScaledVector(tmpV1, -poleDir.dot(tmpV1));
+          if (tmpV2.lengthSq() < 1e-5) {
+            tmpV2.crossVectors(tmpV1, X_AXIS);
+            if (tmpV2.lengthSq() < 1e-5) tmpV2.set(0, 0, 1);
+          }
+          tmpV2.normalize();
+
+          outJoint.copy(rootPos)
+            .addScaledVector(tmpV1, L1 * cosA)
+            .addScaledVector(tmpV2, L1 * sinA);
+        }
+
+        function computeIdealFoot(limb, leadDist, outPos, outNormal) {
+          const sp = limb.spec;
+          tmpRight.crossVectors(visualNormal, visualForward).normalize();
+          tmpV4.copy(surfPos)
+            .addScaledVector(tmpRight, sp.restSide)
+            .addScaledVector(visualForward, sp.restFwd + leadDist);
+          foldPointOntoCage(tmpV4, currentFace, outPos, outNormal);
+        }
+
+        // Initialize planted foot positions cleanly on startup
+        bodyWorldPos.copy(surfPos).addScaledVector(visualNormal, 3.2);
+        prevBodyWorldPos.copy(bodyWorldPos);
+        for (let i = 0; i < limbs.length; i++) {
+          const lb = limbs[i];
+          computeIdealFoot(lb, 0, lb.footPos, lb.footNormal);
+          lb.stepStartPos.copy(lb.footPos);
+          lb.stepStartNormal.copy(lb.footNormal);
+          lb.stepTargetPos.copy(lb.footPos);
+          lb.stepTargetNormal.copy(lb.footNormal);
+        }
+
+        // =====================================================================
+        // Per-Frame Update: Horror AI, Surface Wrapping, 2-Bone IK, Floating Hair
+        // =====================================================================
+        function update(dt, tSec, cameraPos) {
+          moodTimer -= dt;
+          if (moodTimer <= 0) {
+            const r = nextRand();
+            if (mood === 'pause') {
+              mood = r < 0.56 ? 'burst' : 'stalk';
+              moodTimer = mood === 'burst' ? (0.9 + nextRand() * 1.1) : (2.4 + nextRand() * 2.6);
+            } else if (mood === 'burst') {
+              mood = r < 0.58 ? 'pause' : 'stalk';
+              moodTimer = mood === 'pause' ? (1.1 + nextRand() * 1.6) : (2.2 + nextRand() * 2.2);
+            } else {
+              mood = r < 0.44 ? 'pause' : 'burst';
+              moodTimer = mood === 'pause' ? (1.2 + nextRand() * 1.8) : (0.85 + nextRand() * 1.0);
+            }
+          }
+
+          twitchTimer -= dt;
+          if (twitchTimer <= 0) {
+            twitchTimer = mood === 'pause' ? (0.32 + nextRand() * 0.75) : (0.8 + nextRand() * 1.6);
+            twitchPower = 1.0;
+            twitchDirX = (nextRand() - 0.5) * 1.15;
+            twitchDirY = (nextRand() - 0.5) * 1.45;
+            twitchDirZ = (nextRand() - 0.5) * 1.35;
+          }
+          twitchPower = Math.max(0, twitchPower - dt * 5.8);
+
+          const targetSpeed = mood === 'pause' ? 0.0 : (mood === 'burst' ? 22.5 : 8.2);
+          const faceN = FACE_NORMALS[currentFace];
+
+          tmpV1.subVectors(goalPos, surfPos);
+          tmpV1.addScaledVector(faceN, -tmpV1.dot(faceN));
+          const distToGoal = tmpV1.length();
+
+          if (distToGoal < 3.5) {
+            hopsOnFace++;
+            pickNextGoal(false);
+          } else if (targetSpeed > 0.01) {
+            tmpV1.divideScalar(distToGoal);
+            const weave = Math.sin(tSec * (mood === 'burst' ? 11.0 : 4.5)) * 0.14;
+            tmpRight.crossVectors(faceN, surfForward).normalize();
+            tmpV1.addScaledVector(tmpRight, weave).normalize();
+
+            surfForward.lerp(tmpV1, clamp(dt * (mood === 'burst' ? 6.5 : 3.4), 0, 1));
+            surfForward.addScaledVector(faceN, -surfForward.dot(faceN));
+            if (surfForward.lengthSq() > 1e-5) surfForward.normalize();
+
+            tmpV2.copy(surfPos).addScaledVector(surfForward, targetSpeed * dt);
+            const nextFace = foldPointOntoCage(tmpV2, currentFace, tmpV3, tmpV4);
+            surfPos.copy(tmpV3);
+
+            if (nextFace !== currentFace) {
+              tmpQuat.setFromUnitVectors(FACE_NORMALS[currentFace], FACE_NORMALS[nextFace]);
+              surfForward.applyQuaternion(tmpQuat);
+              const newN = FACE_NORMALS[nextFace];
+              surfForward.addScaledVector(newN, -surfForward.dot(newN));
+              if (surfForward.lengthSq() > 1e-5) surfForward.normalize();
+              currentFace = nextFace;
+              hopsOnFace = 0;
+              pickNextGoal(true);
+            }
+          }
+
+          const smoothRate = 1 - Math.exp(-8.5 * dt);
+          visualNormal.lerp(FACE_NORMALS[currentFace], smoothRate).normalize();
+          visualForward.lerp(surfForward, smoothRate);
+          visualForward.addScaledVector(visualNormal, -visualForward.dot(visualNormal));
+          if (visualForward.lengthSq() < 1e-5) {
+            visualForward.crossVectors(visualNormal, X_AXIS);
+            if (visualForward.lengthSq() < 1e-5) visualForward.set(0, 0, 1);
+          }
+          visualForward.normalize();
+
+          const cornerBlend = 1.0 - Math.abs(visualNormal.dot(FACE_NORMALS[currentFace]));
+          const breath = Math.sin(tSec * (mood === 'pause' ? 3.8 : 7.5)) * 0.24;
+          const hoverH = 3.05 + cornerBlend * 2.15 + breath;
+
+          prevBodyWorldPos.copy(bodyWorldPos);
+          bodyWorldPos.copy(surfPos).addScaledVector(visualNormal, hoverH);
+          if (dt > 0.0001) {
+            bodyVel.subVectors(bodyWorldPos, prevBodyWorldPos).divideScalar(dt);
+          }
+
+          tmpRight.crossVectors(visualNormal, visualForward).normalize();
+          tmpMat.makeBasis(tmpRight, visualNormal, visualForward);
+          rootGroup.position.copy(bodyWorldPos);
+          rootGroup.quaternion.setFromRotationMatrix(tmpMat);
+
+          const creepWave = Math.sin(tSec * (mood === 'burst' ? 14.0 : 5.2));
+          bodyPivot.rotation.z = creepWave * (mood === 'pause' ? 0.04 : 0.14);
+          bodyPivot.rotation.x = 0.20 + Math.cos(tSec * 4.1) * 0.06;
+          chestGroup.rotation.y = -creepWave * 0.16;
+          chestGroup.rotation.x = -0.14 + (mood === 'pause' ? Math.sin(tSec * 2.8) * 0.05 : 0);
+
+          rootGroup.updateMatrixWorld(true);
+          let headYaw = 0.0;
+          let headPitch = 0.18;
+          let headRoll = 0.42 * Math.sin(tSec * 0.9);
+
+          if (cameraPos) {
+            chestGroup.getWorldQuaternion(tmpQuat);
+            tmpQuat.invert();
+            tmpV1.subVectors(cameraPos, bodyWorldPos).normalize().applyQuaternion(tmpQuat);
+            const stareWeight = mood === 'pause' ? 0.92 : 0.45;
+            headYaw = clamp(Math.atan2(tmpV1.x, Math.max(0.2, tmpV1.z)), -0.95, 0.95) * stareWeight;
+            headPitch = clamp(-Math.asin(clamp(tmpV1.y, -1, 1)), -0.65, 0.72) * stareWeight + 0.12;
+            if (mood === 'pause') {
+              headRoll = 0.58 * (Math.sin(tSec * 0.7) >= 0 ? 1 : -1);
+            }
+          }
+
+          const tw = twitchPower * twitchPower * Math.sin(tSec * 58.0);
+          neckGroup.rotation.set(
+            headPitch + tw * twitchDirX,
+            headYaw + tw * twitchDirY,
+            headRoll + tw * twitchDirZ
+          );
+
+          const stepThreshold = mood === 'burst' ? 4.4 : 5.6;
+          const leadDist = mood === 'pause' ? 0.0 : (mood === 'burst' ? 4.2 : 2.8);
+          const stepDur = mood === 'burst' ? 0.12 : 0.25;
+
+          let pair0Stepping = false;
+          let pair1Stepping = false;
+          for (let i = 0; i < limbs.length; i++) {
+            if (limbs[i].stepping) {
+              if (limbs[i].spec.pair === 0) pair0Stepping = true;
+              else pair1Stepping = true;
+            }
+          }
+
+          for (let i = 0; i < limbs.length; i++) {
+            const lb = limbs[i];
+            computeIdealFoot(lb, leadDist, tmpV5, tmpUp);
+            const distFromIdeal = lb.footPos.distanceTo(tmpV5);
+
+            const otherPairBusy = lb.spec.pair === 0 ? pair1Stepping : pair0Stepping;
+            if (!lb.stepping && distFromIdeal > stepThreshold && (!otherPairBusy || distFromIdeal > 9.5)) {
+              lb.stepping = true;
+              lb.stepT = 0;
+              lb.stepDur = stepDur * (0.88 + nextRand() * 0.24);
+              lb.stepStartPos.copy(lb.footPos);
+              lb.stepStartNormal.copy(lb.footNormal);
+              lb.stepTargetPos.copy(tmpV5);
+              lb.stepTargetNormal.copy(tmpUp);
+              if (lb.spec.pair === 0) pair0Stepping = true;
+              else pair1Stepping = true;
+            }
+
+            if (lb.stepping) {
+              lb.stepT += dt / lb.stepDur;
+              if (lb.stepT >= 1.0) {
+                lb.stepT = 1.0;
+                lb.stepping = false;
+                lb.footPos.copy(lb.stepTargetPos);
+                lb.footNormal.copy(lb.stepTargetNormal);
+              } else {
+                const e = lb.stepT * lb.stepT * (3 - 2 * lb.stepT);
+                const lift = Math.sin(lb.stepT * Math.PI) * (mood === 'burst' ? 4.4 : 3.4);
+                lb.footPos.lerpVectors(lb.stepStartPos, lb.stepTargetPos, e);
+                lb.footNormal.lerpVectors(lb.stepStartNormal, lb.stepTargetNormal, e).normalize();
+                lb.footPos.addScaledVector(lb.footNormal, lift);
+              }
+            }
+
+            const sp = lb.spec;
+            const attachNode = sp.isArm ? chestGroup : bodyPivot;
+            tmpV4.copy(sp.localRoot);
+            attachNode.localToWorld(tmpV4);
+
+            tmpV5.copy(visualNormal).multiplyScalar(sp.poleUp)
+              .addScaledVector(tmpRight, sp.side * sp.poleOut)
+              .addScaledVector(visualForward, sp.poleFwd)
+              .normalize();
+
+            solve2BoneIK(tmpV4, lb.footPos, tmpV5, sp.L1, sp.L2, tmpJoint);
+
+            alignSegment(lb.upper, tmpV4, tmpJoint, tmpV5);
+            alignSegment(lb.lower, tmpJoint, lb.footPos, tmpV5);
+
+            tmpV1.subVectors(lb.footPos, tmpJoint);
+            tmpV1.addScaledVector(lb.footNormal, -tmpV1.dot(lb.footNormal));
+            if (tmpV1.lengthSq() < 1e-4) tmpV1.copy(visualForward);
+            tmpV1.normalize();
+            tmpV2.crossVectors(lb.footNormal, tmpV1).normalize();
+            tmpV3.crossVectors(tmpV2, lb.footNormal).normalize();
+            tmpMat.makeBasis(tmpV2, lb.footNormal, tmpV3);
+            lb.hand.position.copy(lb.footPos).addScaledVector(lb.footNormal, 0.12);
+            lb.hand.quaternion.setFromRotationMatrix(tmpMat);
+          }
+
+          // Ghostly Floating Horror Hair with Body & Cage Collision Avoidance
+          rootGroup.updateMatrixWorld(true);
+          headGroup.getWorldPosition(hHeadPos);
+          hChestPos.copy(hLocalChest);
+          chestGroup.localToWorld(hChestPos);
+          pelvisMesh.getWorldPosition(hPelvisPos);
+
+          const bodyColliders = [
+            { pos: hHeadPos,   rad: 1.85, skipRoot: true },
+            { pos: hChestPos,  rad: 2.55, skipRoot: false },
+            { pos: hPelvisPos, rad: 2.65, skipRoot: false }
+          ];
+
+          for (let i = 0; i < hairChains.length; i++) {
+            const chain = hairChains[i];
+            const isFloat = chain.mode === 'float';
+
+            for (let s = 0; s < chain.nodes.length; s++) {
+              const node = chain.nodes[s];
+              node.getWorldPosition(hStart);
+
+              const segRatio = s / Math.max(chain.nodes.length - 1, 1);
+              const waveA = Math.sin(tSec * (isFloat ? 2.8 : 2.1) + chain.phase - s * 0.92);
+              const waveB = Math.cos(tSec * (isFloat ? 1.9 : 1.5) + chain.phase * 1.4 - s * 0.68);
+              const floatAmp = isFloat ? (0.34 + segRatio * 0.56) : (0.14 + segRatio * 0.24);
+
+              if (isFloat) {
+                hDir.set(0, 0, 0)
+                  .addScaledVector(visualForward, -(chain.back * (0.82 + segRatio * 0.35)))
+                  .addScaledVector(visualNormal, chain.lift * (0.95 - segRatio * 0.22) + waveB * floatAmp * 0.68)
+                  .addScaledVector(tmpRight, chain.side * (0.78 + segRatio * 0.30) + waveA * floatAmp)
+                  .addScaledVector(WORLD_DOWN, 0.10 + segRatio * 0.14)
+                  .addScaledVector(bodyVel, -0.024 * (s + 1));
+              } else {
+                hDir.set(0, 0, 0)
+                  .addScaledVector(WORLD_DOWN, 0.58 + segRatio * 0.28)
+                  .addScaledVector(visualNormal, chain.lift * (0.75 - segRatio * 0.20) + waveB * floatAmp * 0.55)
+                  .addScaledVector(tmpRight, chain.side * (0.68 + segRatio * 0.18) + waveA * floatAmp)
+                  .addScaledVector(visualForward, -chain.back * 0.35)
+                  .addScaledVector(bodyVel, -0.018 * (s + 1));
+              }
+
+              if (hDir.lengthSq() < 1e-5) hDir.copy(visualNormal);
+              hDir.normalize();
+
+              hEnd.copy(hStart).addScaledVector(hDir, chain.segStep);
+              hMid.copy(hStart).addScaledVector(hDir, chain.segStep * 0.55);
+
+              let collided = false;
+              for (let c = 0; c < bodyColliders.length; c++) {
+                const col = bodyColliders[c];
+                if (col.skipRoot && s === 0) continue;
+
+                const pts = [hMid, hEnd];
+                for (let p = 0; p < 2; p++) {
+                  const pt = pts[p];
+                  hDelta.subVectors(pt, col.pos);
+                  const dist = hDelta.length();
+                  if (dist < col.rad) {
+                    collided = true;
+                    if (dist < 1e-3) {
+                      hDelta.copy(visualNormal);
+                    } else {
+                      hDelta.divideScalar(dist);
+                    }
+                    if (hDelta.dot(visualNormal) < 0.25) {
+                      hDelta.addScaledVector(visualNormal, 0.55).normalize();
+                    }
+                    pt.copy(col.pos).addScaledVector(hDelta, col.rad + 0.14);
+                  }
+                }
+              }
+
+              const cageClear = hDelta.subVectors(hEnd, surfPos).dot(visualNormal);
+              if (cageClear < 0.78) {
+                collided = true;
+                hEnd.addScaledVector(visualNormal, 0.78 - cageClear);
+              }
+
+              if (collided) {
+                hDir.subVectors(hEnd, hStart);
+                if (hDir.lengthSq() < 1e-5) hDir.copy(visualNormal);
+                else hDir.normalize();
+              }
+
+              node.parent.getWorldQuaternion(tmpQuat);
+              tmpQuat.invert();
+              hDir.applyQuaternion(tmpQuat).normalize();
+
+              const dot = LOCAL_DOWN.dot(hDir);
+              if (dot < -0.999) {
+                tmpQuat2.setFromAxisAngle(X_AXIS, Math.PI);
+              } else {
+                tmpQuat2.setFromUnitVectors(LOCAL_DOWN, hDir);
+              }
+              const followRate = collided ? clamp(dt * 24.0, 0.35, 1.0) : clamp(dt * (11.5 - s * 1.1), 0.14, 1.0);
+              node.quaternion.slerp(tmpQuat2, followRate);
+              node.updateMatrixWorld(false);
+            }
+          }
+        }
+
+        return {
+          update: update,
+          getPosition: function () { return bodyWorldPos; },
+          getMood: function () { return mood; }
+        };
+      }
+
+      // =========================================================================
+      // 7C. VOXEL PERSON ALMOST FINISHED CLIMBING THE FIRST STAIRCASE
+      //     - Left boot on Step 12 (wy = 27.0, wz = 51.0)
+      //     - Right boot on Step 13 (wy = 29.0, wz = 55.0)
+      // =========================================================================
+      function createStairPerson(scene) {
+        const PV = 0.55;
+
+        function jacketColor(x, y, z, shade) {
+          const n = hash3(x * 5 + 3, y * 7 + 11, z * 3 + 17);
+          const s = clamp((shade || 0) + (n - 0.5) * 0.18, -0.25, 0.45);
+          return [
+            122 * (1 - s),
+            92 * (1 - s),
+            56 * (1 - s)
+          ];
+        }
+
+        function pantsColor(x, y, z) {
+          const n = hash3(x * 7 + 13, y * 5 + 19, z * 11 + 2);
+          const v = 0.85 + n * 0.28;
+          return [44 * v, 50 * v, 58 * v];
+        }
+
+        function bootColor(x, y, z) {
+          const n = hash3(x * 3 + 1, y * 9 + 5, z * 7 + 9);
+          const v = 0.85 + n * 0.25;
+          return [34 * v, 28 * v, 24 * v];
+        }
+
+        function skinTone(x, y, z) {
+          const n = hash3(x * 5 + 29, y * 3 + 7, z * 7 + 13);
+          const v = 0.92 + n * 0.14;
+          return [196 * v, 158 * v, 134 * v];
+        }
+
+        function darkHair(x, y, z) {
+          const n = hash3(x * 11 + 3, y * 7 + 5, z * 5 + 17);
+          const v = 24 + n * 16;
+          return [v + 6, v + 2, v];
+        }
+
+        function packColor(x, y, z) {
+          const n = hash3(x * 7 + 1, y * 5 + 23, z * 3 + 11);
+          const v = 0.85 + n * 0.24;
+          return [52 * v, 56 * v, 50 * v];
+        }
+
+        function createTorsoMesh() {
+          const cells = [];
+          for (let x = -4; x <= 4; x++) {
+            for (let y = 0; y <= 11; y++) {
+              for (let z = -2; z <= 2; z++) {
+                const maxX = y >= 8 ? 4 : (y <= 2 ? 3 : 3.6);
+                if (Math.abs(x) > maxX) continue;
+                if (Math.abs(x) === 4 && Math.abs(z) === 2) continue;
+
+                const isZipper = (z === 2 && x === 0 && y >= 1 && y <= 10);
+                const isCollar = (y === 11 && Math.abs(x) <= 2);
+                const isHem = (y === 0);
+                let c;
+                if (isZipper) {
+                  c = [36, 36, 38];
+                } else if (isCollar) {
+                  c = [46, 48, 44];
+                } else {
+                  c = jacketColor(x, y, z, isHem ? 0.18 : 0.0);
+                }
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          for (let x = -3; x <= 3; x++) {
+            for (let y = 3; y <= 10; y++) {
+              for (let z = -4; z <= -3; z++) {
+                if (Math.abs(x) === 3 && (y === 3 || y === 10)) continue;
+                const isHood = (y >= 9 && Math.abs(x) <= 2 && z === -3);
+                const c = isHood ? [48, 50, 46] : packColor(x, y, z);
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          for (let y = 4; y <= 10; y++) {
+            const c = packColor(2, y, 2);
+            cells.push([-2, y, 2, c[0] * 0.8, c[1] * 0.8, c[2] * 0.8]);
+            cells.push([2, y, 2, c[0] * 0.8, c[1] * 0.8, c[2] * 0.8]);
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, PV);
+        }
+
+        function createHipsMesh() {
+          const cells = [];
+          for (let x = -3; x <= 3; x++) {
+            for (let y = -2; y <= 1; y++) {
+              for (let z = -2; z <= 2; z++) {
+                if (Math.abs(x) === 3 && Math.abs(z) === 2) continue;
+                const c = y === 1 ? [38, 34, 30] : pantsColor(x, y, z);
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, PV);
+        }
+
+        function createPersonHeadMesh() {
+          const cells = [];
+          for (let x = -1; x <= 1; x++) {
+            for (let z = -1; z <= 1; z++) {
+              const c = skinTone(x, 0, z);
+              cells.push([x, 0, z, c[0] * 0.9, c[1] * 0.9, c[2] * 0.9]);
+            }
+          }
+          for (let x = -2; x <= 2; x++) {
+            for (let y = 1; y <= 6; y++) {
+              for (let z = -2; z <= 2; z++) {
+                if (Math.abs(x) === 2 && Math.abs(z) === 2 && (y === 1 || y === 6)) continue;
+                const isHair = (y >= 5) || (z <= -1 && y >= 2) || (Math.abs(x) === 2 && y >= 4);
+                const isEye = (z === 2 && y === 4 && (x === -1 || x === 1));
+                let c;
+                if (isEye) {
+                  c = [30, 28, 28];
+                } else if (isHair) {
+                  c = darkHair(x, y, z);
+                } else {
+                  c = skinTone(x, y, z);
+                }
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, PV);
+        }
+
+        function createPersonLimbMesh(lenVox, halfW, isJacket, isHandEnd) {
+          const cells = [];
+          for (let y = 0; y < lenVox; y++) {
+            for (let x = -halfW; x <= halfW; x++) {
+              for (let z = -halfW; z <= halfW; z++) {
+                if (halfW >= 2 && Math.abs(x) === halfW && Math.abs(z) === halfW) continue;
+                let c;
+                if (isHandEnd && y >= lenVox - 2) {
+                  c = skinTone(x, y, z);
+                } else if (isJacket) {
+                  c = jacketColor(x, y, z, y === lenVox - 3 ? 0.20 : 0.04);
+                } else {
+                  c = pantsColor(x, y, z);
+                }
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, PV);
+        }
+
+        function createBootMesh() {
+          const cells = [];
+          for (let x = -1; x <= 1; x++) {
+            for (let y = 0; y <= 2; y++) {
+              for (let z = -2; z <= 3; z++) {
+                if (y === 2 && z >= 1) continue;
+                const c = y === 0 ? [22, 20, 19] : bootColor(x, y, z);
+                cells.push([x, y, z, c[0], c[1], c[2]]);
+              }
+            }
+          }
+          return buildVoxelPartMesh(cells, 0.5, 0.0, 0.5, PV);
+        }
+
+        const personGroup = new THREE.Group();
+        scene.add(personGroup);
+
+        const leftFootWorld = new THREE.Vector3(-16.8, 27.0, 51.0);
+        const rightFootWorld = new THREE.Vector3(-14.0, 29.0, 55.0);
+        const leftAnkleWorld = new THREE.Vector3(-16.8, 28.05, 50.6);
+        const rightAnkleWorld = new THREE.Vector3(-14.0, 30.05, 54.6);
+
+        const basePelvisPos = new THREE.Vector3(-15.4, 37.9, 53.2);
+
+        const pelvisGroup = new THREE.Group();
+        pelvisGroup.position.copy(basePelvisPos);
+        personGroup.add(pelvisGroup);
+
+        const hipsMesh = createHipsMesh();
+        pelvisGroup.add(hipsMesh);
+
+        const torsoGroup = new THREE.Group();
+        torsoGroup.position.set(0, 0.65, 0);
+        pelvisGroup.add(torsoGroup);
+
+        const torsoMesh = createTorsoMesh();
+        torsoGroup.add(torsoMesh);
+
+        const headPivot = new THREE.Group();
+        headPivot.position.set(0, 11.6 * PV, 0.15);
+        torsoGroup.add(headPivot);
+
+        const headMesh = createPersonHeadMesh();
+        headPivot.add(headMesh);
+
+        const ARM_U_VOX = 6, ARM_L_VOX = 6;
+        const leftShoulder = new THREE.Group();
+        leftShoulder.position.set(-4.1 * PV, 10.2 * PV, 0.0);
+        torsoGroup.add(leftShoulder);
+        const leftUpperArm = createPersonLimbMesh(ARM_U_VOX, 1, true, false);
+        leftUpperArm.rotation.x = Math.PI;
+        leftShoulder.add(leftUpperArm);
+
+        const leftElbow = new THREE.Group();
+        leftElbow.position.set(0, -ARM_U_VOX * PV, 0);
+        leftShoulder.add(leftElbow);
+        const leftLowerArm = createPersonLimbMesh(ARM_L_VOX, 1, true, true);
+        leftLowerArm.rotation.x = Math.PI;
+        leftElbow.add(leftLowerArm);
+
+        const rightShoulder = new THREE.Group();
+        rightShoulder.position.set(4.1 * PV, 10.2 * PV, 0.0);
+        torsoGroup.add(rightShoulder);
+        const rightUpperArm = createPersonLimbMesh(ARM_U_VOX, 1, true, false);
+        rightUpperArm.rotation.x = Math.PI;
+        rightShoulder.add(rightUpperArm);
+
+        const rightElbow = new THREE.Group();
+        rightElbow.position.set(0, -ARM_U_VOX * PV, 0);
+        rightShoulder.add(rightElbow);
+        const rightLowerArm = createPersonLimbMesh(ARM_L_VOX, 1, true, true);
+        rightLowerArm.rotation.x = Math.PI;
+        rightElbow.add(rightLowerArm);
+
+        const LEG_U_VOX = 10, LEG_L_VOX = 10;
+        const LEG_U_LEN = LEG_U_VOX * PV;
+        const LEG_L_LEN = LEG_L_VOX * PV;
+
+        const leftThigh = createPersonLimbMesh(LEG_U_VOX, 1, false, false);
+        const leftCalf = createPersonLimbMesh(LEG_L_VOX, 1, false, false);
+        const leftBoot = createBootMesh();
+        leftBoot.position.copy(leftFootWorld);
+        leftBoot.rotation.y = 0.06;
+
+        const rightThigh = createPersonLimbMesh(LEG_U_VOX, 1, false, false);
+        const rightCalf = createPersonLimbMesh(LEG_L_VOX, 1, false, false);
+        const rightBoot = createBootMesh();
+        rightBoot.position.copy(rightFootWorld);
+        rightBoot.rotation.y = -0.05;
+
+        personGroup.add(leftThigh, leftCalf, leftBoot, rightThigh, rightCalf, rightBoot);
+
+        const pHipL = new THREE.Vector3();
+        const pHipR = new THREE.Vector3();
+        const pKnee = new THREE.Vector3();
+        const pV1 = new THREE.Vector3();
+        const pV2 = new THREE.Vector3();
+        const pV3 = new THREE.Vector3();
+        const pMat = new THREE.Matrix4();
+        const pPoleL = new THREE.Vector3(-0.08, 0.25, 1.0).normalize();
+        const pPoleR = new THREE.Vector3(0.08, 0.25, 1.0).normalize();
+        const pXAxis = new THREE.Vector3(1, 0, 0);
+
+        function alignPersonBone(mesh, fromPos, toPos, pole) {
+          pV1.subVectors(toPos, fromPos);
+          const len = pV1.length();
+          if (len < 1e-4) return;
+          pV1.divideScalar(len);
+          pV2.crossVectors(pV1, pole);
+          if (pV2.lengthSq() < 1e-5) pV2.crossVectors(pV1, pXAxis);
+          pV2.normalize();
+          pV3.crossVectors(pV2, pV1).normalize();
+          pMat.makeBasis(pV2, pV1, pV3);
+          mesh.position.copy(fromPos);
+          mesh.quaternion.setFromRotationMatrix(pMat);
+        }
+
+        function solvePersonKnee(hip, ankle, pole, L1, L2, outKnee) {
+          pV1.subVectors(ankle, hip);
+          const rawD = pV1.length();
+          if (rawD < 1e-4) {
+            outKnee.copy(hip).addScaledVector(pole, L1);
+            return;
+          }
+          pV1.divideScalar(rawD);
+          const d = clamp(rawD, Math.abs(L1 - L2) + 0.05, L1 + L2 - 0.05);
+          const cosA = clamp((L1 * L1 + d * d - L2 * L2) / (2 * L1 * d), -1, 1);
+          const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+
+          pV2.copy(pole).addScaledVector(pV1, -pole.dot(pV1));
+          if (pV2.lengthSq() < 1e-5) pV2.copy(pXAxis);
+          pV2.normalize();
+
+          outKnee.copy(hip).addScaledVector(pV1, L1 * cosA).addScaledVector(pV2, L1 * sinA);
+        }
+
+        let curHeadYaw = 0;
+        let curHeadPitch = -0.35;
+        let curTorsoYaw = 0;
+        let fearRecoil = 0;
+
+        function update(dt, tSec, creaturePos, creatureMood) {
+          const distToCreature = creaturePos ? pelvisGroup.position.distanceTo(creaturePos) : 80;
+          const targetFear = (creatureMood === 'burst' || distToCreature < 34) ? 1.0 : 0.0;
+          fearRecoil = lerp(fearRecoil, targetFear, clamp(dt * 3.5, 0, 1));
+
+          const breathFreq = lerp(2.2, 4.1, fearRecoil);
+          const breath = Math.sin(tSec * breathFreq);
+          const sway = Math.sin(tSec * 0.85) * 0.14;
+
+          pelvisGroup.position.set(
+            basePelvisPos.x + sway,
+            basePelvisPos.y + breath * 0.10 - fearRecoil * 0.35,
+            basePelvisPos.z - fearRecoil * 0.35
+          );
+          pelvisGroup.rotation.set(0.06 + fearRecoil * 0.06, sway * 0.08, 0);
+
+          let desiredHeadYaw = 0.08;
+          let desiredHeadPitch = -0.45;
+          let desiredTorsoYaw = 0.04;
+
+          if (creaturePos) {
+            pV1.subVectors(creaturePos, pelvisGroup.position);
+            const horiz = Math.max(1.0, Math.hypot(pV1.x, pV1.z));
+            const worldYaw = Math.atan2(pV1.x, pV1.z);
+            const worldPitch = -Math.atan2(pV1.y - 6.5, horiz);
+
+            desiredTorsoYaw = clamp(worldYaw * 0.42, -0.48, 0.48);
+            desiredHeadYaw = clamp(worldYaw - desiredTorsoYaw, -0.95, 0.95);
+            desiredHeadPitch = clamp(worldPitch, -0.92, 0.35);
+          }
+
+          const trackSmooth = clamp(dt * 4.5, 0, 1);
+          curTorsoYaw = lerp(curTorsoYaw, desiredTorsoYaw, trackSmooth);
+          curHeadYaw = lerp(curHeadYaw, desiredHeadYaw, trackSmooth);
+          curHeadPitch = lerp(curHeadPitch, desiredHeadPitch, trackSmooth);
+
+          torsoGroup.rotation.set(0.14 + breath * 0.025 + fearRecoil * 0.06, curTorsoYaw, 0);
+          headPivot.rotation.set(curHeadPitch + breath * 0.015, curHeadYaw, -curHeadYaw * 0.10);
+
+          leftShoulder.rotation.set(-0.22 - breath * 0.03, 0.0, 0.28 + fearRecoil * 0.12);
+          leftElbow.rotation.set(-0.55 - fearRecoil * 0.18, 0.0, -0.10);
+          rightShoulder.rotation.set(-0.62 - fearRecoil * 0.32 - breath * 0.04, 0.0, -0.18 - fearRecoil * 0.08);
+          rightElbow.rotation.set(-1.15 - fearRecoil * 0.30, 0.0, 0.14);
+
+          pelvisGroup.updateMatrixWorld(true);
+          pHipL.set(-1.35, -0.45, 0.0);
+          pHipR.set(1.35, -0.45, 0.0);
+          pelvisGroup.localToWorld(pHipL);
+          pelvisGroup.localToWorld(pHipR);
+
+          solvePersonKnee(pHipL, leftAnkleWorld, pPoleL, LEG_U_LEN, LEG_L_LEN, pKnee);
+          alignPersonBone(leftThigh, pHipL, pKnee, pPoleL);
+          alignPersonBone(leftCalf, pKnee, leftAnkleWorld, pPoleL);
+
+          solvePersonKnee(pHipR, rightAnkleWorld, pPoleR, LEG_U_LEN, LEG_L_LEN, pKnee);
+          alignPersonBone(rightThigh, pHipR, pKnee, pPoleR);
+          alignPersonBone(rightCalf, pKnee, rightAnkleWorld, pPoleR);
+        }
+
+        return { update: update };
+      }
+
+      // =========================================================================
+      // 8. MAIN APPLICATION & INTERACTIVE FREE NAVIGATION
+      // =========================================================================
+      function init() {
+        try {
+          if (typeof THREE === 'undefined') return;
+
+          buildArchitecture();
+
+          const scene = new THREE.Scene();
+          scene.background = new THREE.Color(FOG_HEX);
+          scene.fog = new THREE.FogExp2(FOG_HEX, 0.0018);
+
+          const mistUniforms = {
+            uMistColor: { value: new THREE.Color(FOG_HEX) },
+            uMistTime: { value: 0.0 }
+          };
+
+          const camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.5, 950);
+
+          const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+          renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+          renderer.setSize(window.innerWidth, window.innerHeight);
+          renderer.shadowMap.enabled = true;
+          renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+          renderer.toneMapping = THREE.ACESFilmicToneMapping;
+          renderer.toneMappingExposure = 1.18;
+          document.body.appendChild(renderer.domElement);
+
+          // Dramatic nocturnal horror lighting: cold storm moonlight + deep shadows + flickering corridors
+          const hemiLight = new THREE.HemisphereLight(0x52697a, 0x121619, 0.58);
+          hemiLight.position.set(0, 180, 60);
+          scene.add(hemiLight);
+
+          // Cold pale storm-moonlight raking across facade & casting sharp iron-cage shadows
+          const dirLight = new THREE.DirectionalLight(0xa4c0d6, 1.32);
+          dirLight.position.set(-96, 184, 152);
+          dirLight.castShadow = true;
+          dirLight.shadow.mapSize.width = 2048;
+          dirLight.shadow.mapSize.height = 2048;
+          dirLight.shadow.camera.near = 20;
+          dirLight.shadow.camera.far = 560;
+          dirLight.shadow.camera.left = -195;
+          dirLight.shadow.camera.right = 195;
+          dirLight.shadow.camera.top = 195;
+          dirLight.shadow.camera.bottom = -195;
+          dirLight.shadow.bias = -0.00055;
+          scene.add(dirLight);
+
+          // Faint eerie cold rim light from opposite angle to sculpt cage & creature silhouette
+          const fillLight = new THREE.DirectionalLight(0x58768c, 0.44);
+          fillLight.position.set(112, 86, 98);
+          scene.add(fillLight);
+
+          // Flickering sickly tungsten hallway light spilling out of Floor 3 entry onto lower stairs & person
+          const entryLight3 = new THREE.PointLight(0xd9a864, 2.3, 108, 1.65);
+          entryLight3.position.set(-14.5, 22, 10);
+          scene.add(entryLight3);
+
+          // Faint sickly greenish fluorescent tube flickering inside Floor 4 upper entrance
+          const entryLight4 = new THREE.PointLight(0x9ec7b0, 1.8, 102, 1.7);
+          entryLight4.position.set(14.0, 82, 12);
+          scene.add(entryLight4);
+
+          // Subtle cold moonlight accent near the top front of the cage so the pale crawler pops ominously
+          const cageRimLight = new THREE.PointLight(0x88aec8, 1.05, 130, 1.6);
+          cageRimLight.position.set(0, 108, 106);
+          scene.add(cageRimLight);
+
+          const meshes = buildVoxelMeshes(mistUniforms);
+          scene.add(meshes.solidMesh);
+          scene.add(meshes.glassMesh);
+
+          const mistSprites = buildMistLayer(scene);
+          const creature = createCageCrawler(scene);
+          const stairPerson = createStairPerson(scene);
+
+          // =====================================================================
+          // 9. CAMERA NAVIGATION CONTROLLER (Orbit, Pan, Zoom, WASD, Touch)
+          // =====================================================================
+          function getDefaultDistance() {
+            const aspect = window.innerWidth / window.innerHeight;
+            return aspect >= 1.2 ? 222 : Math.min(285, 222 * (1.26 / Math.max(aspect, 0.55)));
+          }
+
+          const DEFAULT_TARGET = new THREE.Vector3(0, 42, 34);
+          const DEFAULT_YAW = 0.0;
+          const DEFAULT_PITCH = 0.19;
+
+          const target = DEFAULT_TARGET.clone();
+          const desiredTarget = DEFAULT_TARGET.clone();
+
+          let yaw = DEFAULT_YAW;
+          let desiredYaw = DEFAULT_YAW;
+          let pitch = DEFAULT_PITCH;
+          let desiredPitch = DEFAULT_PITCH;
+          let distance = getDefaultDistance();
+          let desiredDistance = distance;
+
+          const MIN_DIST = 16;
+          const MAX_DIST = 320;
+          const MIN_PITCH = -1.22;
+          const MAX_PITCH = 1.32;
+
+          function clampTarget(v) {
+            v.x = clamp(v.x, -76, 76);
+            v.y = clamp(v.y, -28, 92);
+            v.z = clamp(v.z, -14, 155);
+          }
+
+          function resetView() {
+            desiredTarget.copy(DEFAULT_TARGET);
+            desiredYaw = DEFAULT_YAW;
+            desiredPitch = DEFAULT_PITCH;
+            desiredDistance = getDefaultDistance();
+          }
+
+          const dom = renderer.domElement;
+          let isDragging = false;
+          let dragMode = 'orbit';
+          let prevX = 0;
+          let prevY = 0;
+
+          dom.addEventListener('contextmenu', function (e) {
+            e.preventDefault();
+          });
+
+          dom.addEventListener('mousedown', function (e) {
+            isDragging = true;
+            prevX = e.clientX;
+            prevY = e.clientY;
+            if (e.button === 2 || e.button === 1 || e.shiftKey) {
+              dragMode = 'pan';
+            } else {
+              dragMode = 'orbit';
+            }
+          });
+
+          window.addEventListener('mouseup', function () {
+            isDragging = false;
+          });
+
+          window.addEventListener('mousemove', function (e) {
+            if (!isDragging) return;
+            const dx = e.clientX - prevX;
+            const dy = e.clientY - prevY;
+            prevX = e.clientX;
+            prevY = e.clientY;
+
+            if (dragMode === 'orbit') {
+              desiredYaw -= dx * 0.0055;
+              desiredPitch = clamp(desiredPitch + dy * 0.0055, MIN_PITCH, MAX_PITCH);
+            } else {
+              panByPixels(dx, dy);
+            }
+          });
+
+          dom.addEventListener('dblclick', function () {
+            resetView();
+          });
+
+          dom.addEventListener('wheel', function (e) {
+            e.preventDefault();
+            const zoomFactor = Math.exp(e.deltaY * 0.0011);
+            desiredDistance = clamp(desiredDistance * zoomFactor, MIN_DIST, MAX_DIST);
+          }, { passive: false });
+
+          function panByPixels(dx, dy) {
+            const panScale = desiredDistance * 0.00145;
+            const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+            const up = new THREE.Vector3(
+              -Math.sin(yaw) * Math.sin(pitch),
+              Math.cos(pitch),
+              -Math.cos(yaw) * Math.sin(pitch)
+            );
+            desiredTarget.addScaledVector(right, -dx * panScale);
+            desiredTarget.addScaledVector(up, dy * panScale);
+            clampTarget(desiredTarget);
+          }
+
+          let touchPrevDist = 0;
+          let touchPrevCenterX = 0;
+          let touchPrevCenterY = 0;
+          let lastTapTime = 0;
+
+          dom.addEventListener('touchstart', function (e) {
+            e.preventDefault();
+            if (e.touches.length === 1) {
+              const now = performance.now();
+              if (now - lastTapTime < 280) {
+                resetView();
+                lastTapTime = 0;
+                return;
+              }
+              lastTapTime = now;
+              prevX = e.touches[0].clientX;
+              prevY = e.touches[0].clientY;
+            } else if (e.touches.length === 2) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              touchPrevDist = Math.hypot(dx, dy);
+              touchPrevCenterX = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+              touchPrevCenterY = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+            }
+          }, { passive: false });
+
+          dom.addEventListener('touchmove', function (e) {
+            e.preventDefault();
+            if (e.touches.length === 1) {
+              const dx = e.touches[0].clientX - prevX;
+              const dy = e.touches[0].clientY - prevY;
+              prevX = e.touches[0].clientX;
+              prevY = e.touches[0].clientY;
+              desiredYaw -= dx * 0.0065;
+              desiredPitch = clamp(desiredPitch + dy * 0.0065, MIN_PITCH, MAX_PITCH);
+            } else if (e.touches.length === 2) {
+              const dx = e.touches[0].clientX - e.touches[1].clientX;
+              const dy = e.touches[0].clientY - e.touches[1].clientY;
+              const dist = Math.hypot(dx, dy);
+              const cx = (e.touches[0].clientX + e.touches[1].clientX) * 0.5;
+              const cy = (e.touches[0].clientY + e.touches[1].clientY) * 0.5;
+
+              if (touchPrevDist > 0) {
+                const scale = touchPrevDist / Math.max(dist, 1);
+                desiredDistance = clamp(desiredDistance * scale, MIN_DIST, MAX_DIST);
+              }
+              panByPixels(cx - touchPrevCenterX, cy - touchPrevCenterY);
+
+              touchPrevDist = dist;
+              touchPrevCenterX = cx;
+              touchPrevCenterY = cy;
+            }
+          }, { passive: false });
+
+          dom.addEventListener('touchend', function (e) {
+            if (e.touches.length === 1) {
+              prevX = e.touches[0].clientX;
+              prevY = e.touches[0].clientY;
+            }
+          }, { passive: false });
+
+          const keys = Object.create(null);
+          window.addEventListener('keydown', function (e) {
+            const k = e.key.toLowerCase();
+            if (k === 'r') {
+              resetView();
+              return;
+            }
+            keys[k] = true;
+          });
+
+          window.addEventListener('keyup', function (e) {
+            keys[e.key.toLowerCase()] = false;
+          });
+
+          window.addEventListener('resize', function () {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+          });
+
+          // =====================================================================
+          // 10. ANIMATION & RENDER LOOP
+          // =====================================================================
+          let lastTime = performance.now();
+
+          function animate(now) {
+            requestAnimationFrame(animate);
+            const dt = Math.min((now - lastTime) * 0.001, 0.05);
+            lastTime = now;
+
+            const moveSpeed = (34 + distance * 0.24) * dt;
+            const forward = new THREE.Vector3(-Math.sin(yaw), 0, -Math.cos(yaw));
+            const right = new THREE.Vector3(Math.cos(yaw), 0, -Math.sin(yaw));
+
+            let moved = false;
+            if (keys['w'] || keys['arrowup']) {
+              desiredTarget.addScaledVector(forward, moveSpeed);
+              moved = true;
+            }
+            if (keys['s'] || keys['arrowdown']) {
+              desiredTarget.addScaledVector(forward, -moveSpeed);
+              moved = true;
+            }
+            if (keys['d'] || keys['arrowright']) {
+              desiredTarget.addScaledVector(right, moveSpeed);
+              moved = true;
+            }
+            if (keys['a'] || keys['arrowleft']) {
+              desiredTarget.addScaledVector(right, -moveSpeed);
+              moved = true;
+            }
+            if (keys['e'] || keys[' ']) {
+              desiredTarget.y += moveSpeed * 0.85;
+              moved = true;
+            }
+            if (keys['q']) {
+              desiredTarget.y -= moveSpeed * 0.85;
+              moved = true;
+            }
+            if (moved) clampTarget(desiredTarget);
+
+            const smooth = 1 - Math.exp(-10 * dt);
+            yaw = lerp(yaw, desiredYaw, smooth);
+            pitch = lerp(pitch, desiredPitch, smooth);
+            distance = lerp(distance, desiredDistance, smooth);
+            target.lerp(desiredTarget, smooth);
+
+            const cosPitch = Math.cos(pitch);
+            camera.position.set(
+              target.x + distance * Math.sin(yaw) * cosPitch,
+              target.y + distance * Math.sin(pitch),
+              target.z + distance * Math.cos(yaw) * cosPitch
+            );
+            camera.lookAt(target);
+
+            const tSec = now * 0.001;
+            mistUniforms.uMistTime.value = tSec;
+
+            // Eerie realistic horror flicker on the interior stairwell doorway lights
+            const f3 = Math.sin(tSec * 23.0) * Math.sin(tSec * 7.3) * Math.sin(tSec * 3.1);
+            entryLight3.intensity = f3 > 0.72 ? 0.55 : (2.15 + Math.sin(tSec * 5.2) * 0.20);
+
+            const f4 = Math.sin(tSec * 31.0 + 1.4) * Math.cos(tSec * 11.7);
+            entryLight4.intensity = f4 > 0.78 ? 0.35 : (1.72 + Math.cos(tSec * 4.1) * 0.16);
+
+            for (let i = 0; i < mistSprites.length; i++) {
+              const sp = mistSprites[i];
+              const d = sp.userData;
+              sp.position.x = d.baseX + Math.sin(tSec * d.speed + d.phase) * d.ampX;
+              sp.position.y = d.baseY + Math.cos(tSec * d.speed * 0.7 + d.phase) * d.ampY;
+            }
+
+            creature.update(dt, tSec, camera.position);
+            stairPerson.update(dt, tSec, creature.getPosition(), creature.getMood());
+
+            renderer.render(scene, camera);
+          }
+
+          requestAnimationFrame(animate);
+        } catch (err) {
+          console.error('Voxel scene initialization error:', err);
+        }
+      }
+
+      window.onload = function () {
+        init();
+      };
+    })();
+  </script>
+</body>
+</html>
